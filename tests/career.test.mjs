@@ -126,20 +126,24 @@ test("temporada sequencial com 23 GPs, seis Sprints e encerramento idempotente",
       career = recordSprintResult(career, rows).state;
       assert.equal(recordSprintResult(career, rows).ok, false);
     }
-    const race = recordRaceResult(career, rows);
+    const meta = { season: career.season, circuitId: circuit.id };
+    const race = recordRaceResult(career, rows, meta);
     assert.equal(race.ok, true);
     career = race.state;
-    assert.equal(career.technical.weekend.raceResult[0].points, 25);
-    assert.equal(recordRaceResult(career, rows).ok, false);
+    assert.equal(recordRaceResult(career, rows, meta).ok, false);
     career = migrateSave(JSON.parse(JSON.stringify(career)));
-    career = nextGrandPrix(career).state;
+    if (!race.seasonComplete) {
+      assert.equal(career.technical.weekend.raceResult[0].points, 25);
+      career = nextGrandPrix(career).state;
+    }
   }
-  assert.equal(career.championship.rounds.length, 23);
+  assert.equal(career.championship.rounds.length, 0);
+  assert.equal(career.seasonHistory[0].championship.rounds.length, 23);
   assert.equal(career.trophies.length, 23);
   assert.equal(career.simulation.completedSprints, 6);
-  assert.equal(career.seasonSummary.completed, true);
+  assert.equal(career.season, 2027);
   assert.equal(nextGrandPrix(career).ok, false);
-  assert.equal(advanceDay(career).ok, false);
+  assert.equal(advanceDay(career).ok, true);
 });
 
 test("tempo dos boxes compõe entrada, serviço e saída e penalidade altera posição", () => {

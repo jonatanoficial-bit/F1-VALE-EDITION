@@ -17,7 +17,7 @@ def new_career(page):
     page.get_by_role("button", name="Nova carreira").click()
     page.locator('[name="name"]').fill("Auditoria Vale")
     page.get_by_role("button", name="Assinar contrato").click()
-    expect(page.get_by_role("heading", name="CENTRO DE COMANDO")).to_be_visible()
+    expect(page.locator(".career-hero h1")).to_be_visible()
 
 
 def phase(page, title):
@@ -111,10 +111,12 @@ with sync_playwright() as runner:
     cars = weekend["telemetryReport"]["RACE"]
     assert len(cars) == 2 and all(car["best"] and len(car["best"]["sectors"]) == 3 for car in cars)
     desktop.locator('#main-nav [data-page="telemetry"]').click()
-    expect(desktop.locator('canvas[data-telemetry-chart="RACE"]')).to_be_visible()
+    expect(desktop.locator('canvas[data-telemetry-chart="RACE"][data-show-reference]')).to_be_visible()
+    expect(desktop.get_by_role("heading", name="Referência F1 2026")).to_be_visible()
+    assert desktop.locator(".calibration-reference").inner_text().find("07/03/2026") >= 0
     with desktop.expect_download() as telemetry_download:
         desktop.locator('[data-telemetry-export="RACE"]').click()
-    assert "distancia_pct" in telemetry_download.value.path().read_text()
+    assert "distancia_pct,tempo_s,velocidade_kmh,acelerador_pct,freio_pct,marcha,rpm" in telemetry_download.value.path().read_text()
     desktop.locator('#main-nav [data-page="championship"]').click()
     expect(desktop.get_by_role("heading", name="CAMPEONATO 2026")).to_be_visible()
 
@@ -132,7 +134,7 @@ with sync_playwright() as runner:
     expect(desktop.locator("#toast-region")).to_contain_text("inválido ou incompleto")
     desktop.once("dialog", lambda dialog: dialog.accept())
     desktop.locator("#import-file").set_input_files(download.value.path())
-    expect(desktop.get_by_role("heading", name="CENTRO DE COMANDO")).to_be_visible()
+    expect(desktop.locator(".career-hero h1")).to_be_visible()
     assert read_save(desktop)["championship"]["rounds"] == race["championship"]["rounds"]
 
     # Abre uma etapa Sprint usando uma carreira de teste com o calendário posicionado.
@@ -177,10 +179,17 @@ with sync_playwright() as runner:
         new_career(page)
         if width < 760:
             page.get_by_role("button", name="Menu", exact=True).click()
-            page.locator('#main-nav [data-page="inbox"]').click()
+            page.get_by_text("Paddock", exact=True).tap()
+            page.locator('#mobile-links [data-page="inbox"]').tap()
         for _ in range(4):
             page.locator("#advance-day").click()
         phase(page, "TREINO LIVRE 1")
+        expect(page.locator('[data-live-speed]')).to_be_visible()
+        expect(page.locator('[data-live="speed"]').first).not_to_be_visible()
+        page.locator('[data-live-speed]').select_option("4")
+        expect(page.get_by_role("img", name="Traçado derivado de GPS de Albert Park")).to_be_visible()
+        assert page.locator(".sector-markers text").count() == 3
+        assert page.locator(".track-sector").count() == 3
         page.get_by_role("button", name="Seguir piloto").tap()
         expect(page.get_by_role("button", name="Mapa completo")).to_have_attribute("aria-pressed", "true")
         page.get_by_role("button", name="Estratégia", exact=True).tap()
@@ -189,7 +198,7 @@ with sync_playwright() as runner:
         page.get_by_role("button", name="Tempos", exact=True).tap()
         expect(page.locator("#timing-list button")).to_have_count(22)
         page.get_by_role("button", name="Pista", exact=True).tap()
-        expect(page.locator("#driver-dash")).to_be_visible()
+        expect(page.locator("#mobile-dash")).to_be_visible()
         assert page.evaluate("document.querySelector('#live-weekend').scrollWidth <= innerWidth")
         page.locator('[data-live="exit"]').tap()
         expect(page.locator("#app")).to_be_visible()
@@ -206,6 +215,7 @@ with sync_playwright() as runner:
             page.locator("#advance-day").tap()
             phase(page, "CORRIDA")
             page.get_by_role("button", name="Estratégia", exact=True).tap()
+            page.get_by_text("Ajustes finos", exact=True).tap()
             page.locator('[data-strategy="ersMode"]').select_option("deploy")
             page.locator('[data-live="pit"]').tap()
             expect(page.locator('[data-live="pit"]')).to_have_text("Cancelar parada")
@@ -214,7 +224,13 @@ with sync_playwright() as runner:
             expect(page.locator(".podium-screen h1")).to_have_text("PÓDIO", timeout=40_000)
             page.get_by_role("button", name="Voltar ao paddock").tap()
             assert read_save(page)["simulation"]["completedRaces"] == 1
-            print("Mobile 390 × 844: GP completo, box, ERS e pódio aprovados.")
+            page.get_by_role("button", name="Menu", exact=True).tap()
+            page.locator('#mobile-links summary').get_by_text("Engenharia", exact=True).tap()
+            page.locator('#mobile-links [data-page="telemetry"]').tap()
+            expect(page.get_by_role("heading", name="Referência F1 2026")).to_be_visible()
+            expect(page.locator('canvas[data-telemetry-chart="RACE"][data-show-reference]')).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            print("Mobile 390 × 844: GP completo, box, ERS, pódio e gráfico comparativo aprovados.")
         page.close()
         print(f"Mobile {width} × {height}: menu, criação, sessão inicial e saída aprovados.")
 

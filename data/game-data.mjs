@@ -1,5 +1,7 @@
-export const GAME_VERSION = "4.3.0";
-export const SCHEMA_VERSION = 5;
+import { F1_TRACKS } from "./f1-calibration-2026.mjs";
+
+export const GAME_VERSION = "4.7.0";
+export const SCHEMA_VERSION = 7;
 export const RULESET = {
   id: "f1vge-rules-2026-v4.1",
   season: 2026,
@@ -114,7 +116,10 @@ export const CIRCUITS_2026 = [
   { id:"las-vegas", name:"Las Vegas Strip Circuit", grandPrix:"GP de Las Vegas", country:"Estados Unidos", flag:"🇺🇸", laps:50, aero:42, power:98, tyre:56, trackPath:"M110 370 L145 111 L328 92 L359 193 L717 151 L765 95 L892 128 L875 292 L778 327 L733 418 L490 395 L271 436 Z" },
   { id:"qatar", name:"Lusail International Circuit", grandPrix:"GP do Catar", country:"Catar", flag:"🇶🇦", laps:57, aero:83, power:73, tyre:86, trackPath:"M135 357 C88 241 161 116 286 92 C416 67 480 152 566 151 C658 150 731 80 831 139 C938 202 874 385 739 405 C628 422 551 354 461 405 C332 479 191 438 135 357 Z" },
   { id:"abu-dhabi", name:"Yas Marina Circuit", grandPrix:"GP de Abu Dhabi", country:"Emirados Árabes Unidos", flag:"🇦🇪", laps:58, aero:69, power:82, tyre:64, trackPath:"M116 351 L151 131 L331 92 L439 162 L579 109 L842 132 L897 236 L813 315 L846 404 L630 422 L519 371 L343 429 L216 399 Z" },
-].map((c,index)=>({...c,round:index+1,sprint:SPRINT_IDS_2026.has(c.id),lapSeconds:[80,92,90,90,74,72,75,66,87,107,76,71,81,92,103,94,95,95,78,71,95,83,85][index],pitLoss:[22,23,22,21,20,19,22,21,23,25,21,20,24,23,25,24,25,23,22,21,24,23,22][index]}));
+].map((c,index)=>({...c,round:index+1,sprint:SPRINT_IDS_2026.has(c.id),lapSeconds:[80,92,90,90,74,72,75,66,87,107,76,71,81,92,103,94,95,95,78,71,95,83,85][index],pitLoss:[22,23,22,21,20,19,22,21,23,25,21,20,24,23,25,24,25,23,22,21,24,23,22][index]})).map(circuit => {
+  const reference = F1_TRACKS[circuit.id];
+  return reference ? { ...circuit, trackPath: reference.path, lapSeconds: Math.round(reference.fit.time) } : circuit;
+});
 
 export const WEEKLY_EVENTS = [
   { id: "evt-ops", title: "Pressão operacional", text: "A sequência de trabalho elevou a fadiga do departamento de Operações.", morale: -1, confidence: -1, cash: 0 },
