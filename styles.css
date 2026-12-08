@@ -172,10 +172,6 @@ body{overflow-x:hidden}
 .intro-gate__panel h1{font-size:clamp(38px,7vw,78px);margin:8px 0 16px;letter-spacing:-.05em}
 .intro-gate__panel p:not(.eyebrow){color:#d7d1c6;line-height:1.6}
 .intro-skip{position:absolute;right:20px;bottom:20px;z-index:2}
-.rotate-lock{display:none;position:fixed;inset:0;z-index:2000;background:#050607;padding:30px;place-items:center;text-align:center}
-.rotate-lock div{display:grid;gap:12px}
-.rotate-lock strong{font-size:28px;color:var(--gold-2);letter-spacing:.12em}
-.rotate-lock span{color:var(--muted)}
 .team-logo{width:48px;height:38px;object-fit:contain;background:#fff;border-radius:3px;padding:4px}
 .official-avatar{width:64px;height:64px;object-fit:cover;object-position:center top;border:1px solid var(--line);background:linear-gradient(135deg,#4d3c20,#111)}
 .person-card{grid-template-columns:64px 1fr auto;min-height:102px}
@@ -201,7 +197,6 @@ body{overflow-x:hidden}
 .telemetry-bar strong{color:var(--cream);font-size:18px}
 .part-card.is-delivered{border-color:var(--gold);background:linear-gradient(155deg,rgba(227,173,60,.13),#111415 60%)}
 @media(max-width:900px){.session-strip{grid-template-columns:repeat(2,1fr)}.telemetry-chart{height:190px}.sponsor-card{grid-template-columns:90px 1fr}.sponsor-logo{width:90px}}
-@media(max-width:760px) and (orientation:portrait){.rotate-lock{display:grid}}
 @media(max-width:760px) and (orientation:landscape){.topbar{height:58px}.sidebar{overflow-y:auto}.content{padding:12px}.page-hero{min-height:150px}.page-hero h1{font-size:34px}.intro-gate__panel{padding:22px}.intro-gate__panel h1{font-size:42px}}
 @media(max-width:520px){.official-avatar{width:54px;height:54px}.person-card{grid-template-columns:54px 1fr}.sponsor-card{grid-template-columns:1fr}.telemetry-chart{grid-template-columns:repeat(2,1fr);height:auto}.telemetry-bar{height:150px}}
 
@@ -256,3 +251,57 @@ body{overflow-x:hidden}
 @media(max-height:450px) and (orientation:landscape){.intro-gate__panel{grid-template-columns:minmax(0,1fr) 128px}.intro-game-logo{height:78vh}.intro-start{min-height:48px}.broadcast-header{grid-template-columns:115px 1fr 112px auto}.race-control-status{min-width:104px;padding:4px}.race-control-status span{font-size:7px}.broadcast-main{grid-template-columns:185px minmax(280px,1fr) 220px}.timing-row{height:22px}.driver-flag em{display:none}}
 
 
+
+.broadcast-header { grid-template-columns: max-content minmax(0, 1fr) auto auto auto; }
+.broadcast-event { min-width: 0; }
+.strategy-controls { border: 0; padding: 0; margin: 0; min-width: 0; }
+.strategy-controls:disabled { opacity: .65; }
+.pit-wall-heading { padding: 8px 10px; margin: 0; font-size: .8rem; }
+.live-driver-initials {
+  display: inline-grid;
+  place-items: center;
+  min-width: 30px;
+  min-height: 32px;
+  border: 1px solid var(--session);
+  background: #17191d;
+  color: #fff;
+}
+.podium-place .live-driver-initials { min-width: 72px; min-height: 72px; font-size: 1.75rem; }
+.live-weekend :is(button, input, select):focus-visible,
+.app-shell :is(button, input, select):focus-visible {
+  outline: 2px solid #ffdc79;
+  outline-offset: -2px;
+}
+.calendar-card { cursor: default; }
+
+@media (max-width: 900px) and (orientation: landscape) {
+  .broadcast-main { grid-template-columns: minmax(118px, .8fr) minmax(0, 1.65fr) minmax(175px, 1fr); }
+  .broadcast-header .broadcast-exit, .podium-screen .broadcast-exit { display: inline-block; }
+  .broadcast-exit { padding: 0 8px; min-height: 32px; }
+  .track-heading { flex-wrap: wrap; gap: 4px; }
+}
+@media (max-width: 850px) and (orientation: portrait), (max-width: 640px) {
+  .live-weekend { overflow-y: auto; }
+  .broadcast-shell { min-height: 100dvh; height: auto; grid-template-rows: auto auto auto auto; }
+  .broadcast-header { grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
+  .broadcast-brand, .broadcast-event small { display: none; }
+  .race-control-status { min-width: 0; grid-column: 1 / -1; grid-row: 2; }
+  .broadcast-main { grid-template-columns: minmax(0, 1fr); }
+  .track-stage { grid-row: 1; min-height: 320px; }
+  .track-heading, .weather-hud, .speed-bank { flex-wrap: wrap; }
+  .weather-hud { margin-left: 0; }
+  .timing-tower { max-height: 300px; }
+  .pit-wall { overflow: visible; }
+  .sponsor-ribbon { flex-wrap: wrap; gap: 6px; padding: 5px 10px; }
+  .sponsor-ribbon img { width: 43px; height: 20px; }
+  .sponsor-ribbon span { display: none; }
+  .podium-screen { height: auto; min-height: 100dvh; }
+  .podium-stage { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .podium-place.first { order: -1; }
+}
+@media (max-width: 760px) {
+  .sidebar { overflow-y: auto; }
+  .inbox-layout, .standings-grid, .trophy-grid { grid-template-columns: minmax(0, 1fr); }
+  .day-ribbon { flex-wrap: wrap; }
+  .tutorial-card { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,16 +1,32 @@
-# F1 - Vale Gold Edition - Partes 1, 2, 3 e 4
+# F1 Vale Gold Edition · v4.3.0
 
-Versão completa das quatro macroentregas da Bíblia Mestra: gestão, engenharia, fim de semana, corrida 2D e carreira integrada.
+Edição aprimorada para teste local, com gestão de equipe, engenharia, fim de semana e corrida 2D integrados. Consulte [Simulação e telemetria](docs/SIMULACAO-v4.3.md), [Changelog](CHANGELOG.md) e [Auditoria da edição anterior](docs/AUDITORIA-v4.2.md).
 
 ## Jogar localmente
 
-O jogo é um site estático. Sirva a pasta publicada com qualquer servidor HTTP:
+Extraia o ZIP. Abra um terminal na pasta que contém `index.html`. Com Python 3 instalado, execute:
 
 ```powershell
-python -m http.server 8080
+python -m http.server 8080 --bind 127.0.0.1
 ```
 
-Abra `http://localhost:8080` no navegador. O save é automático e fica no armazenamento local. Também é possível exportar e importar o save em JSON.
+Abra [http://127.0.0.1:8080](http://127.0.0.1:8080) no navegador e clique em **Pular abertura** ou **Iniciar**. No Windows, se `python` não estiver no PATH, use `py -3` no lugar de `python`. O projeto estático usa JavaScript ES Modules e CSS nativo, sem compilação, instalação de dependências de produção ou serviços externos para jogar.
+
+O save é local ao navegador e ao endereço do jogo. Para trazer uma carreira de outra versão ou outro endereço, exporte o JSON na versão anterior e importe-o no menu. O botão **Continuar** usa o backup automaticamente se o save principal estiver corrompido. Em corrida ou Sprint, use **Sair e salvar** para gravar o ponto atual. Ao voltar, a simulação retoma pausada. Treino e classificação retomam a partir dos marcos concluídos.
+
+## Jogar no celular
+
+No celular, abra o endereço HTTP em um navegador moderno. Para testar em casa, conecte o computador e o celular à mesma rede Wi-Fi. No computador, execute `python -m http.server 8080 --bind 0.0.0.0` na pasta do jogo. No celular, abra `http://IP-DO-COMPUTADOR:8080`. A rede e o firewall precisam permitir conexões locais. Use esse modo em rede privada. Em computador, o acesso local continua em `http://127.0.0.1:8080`.
+
+Na transmissão, use **Pista**, **Estratégia** e **Tempos**. Na aba Estratégia, selecione seu carro e toque em **Enviar à pista** durante treinos e classificação. **Seguir piloto** aproxima o mapa do carro selecionado. Depois da sessão, consulte os gráficos no menu **Telemetria** e exporte CSV para comparar as voltas.
+
+## Verificação e manutenção
+
+- Motor e validação de JavaScript, com Node.js 22 ou posterior. Execute `node --check app.js`, `node --check career-storage.mjs`, `node --check engine.mjs`, `node --check live-weekend.mjs` e `node --test tests/*.test.mjs`.
+- Navegador. Com Playwright para Python e Chromium instalados, inicie um servidor na porta 8099, depois execute `python tests/browser-smoke.py`. Use `F1_TEST_URL` para apontar para outra porta e `CHROMIUM_PATH` para indicar outro executável. O parâmetro `?qa` acelera o relógio para a automação.
+- O teste de motor simula resultados e contabilização de 23 etapas e seis Sprints. O teste de navegador cobre GP e Sprint completos, retomada de corrida, gráfico e CSV, importação e exportação, comandos de estratégia, retrato e paisagem. O teste de física cobre velocidade integrada, aderência, combustível, setores, intervalos e penalidades.
+- A entrada do jogo está em `index.html`, as telas de gestão em `app.js`, as regras da carreira em `engine.mjs`, a transmissão em `live-weekend.mjs` e os dados em `data/`.
+- O pacote inclui os assets do projeto e exclui o histórico Git, saves de teste, caches e ferramentas instaladas. A carreira cobre a temporada 2026. A distribuição comercial depende da validação dos direitos descritos no aviso de assets.
 
 ## Publicar no GitHub Pages
 
@@ -34,20 +50,19 @@ Abra `http://localhost:8080` no navegador. O save é automático e fica no armaz
 - Save local, backup, exportação, importação e migração.
 - Arquivo visual com os 110 assets fornecidos, renomeados e otimizados.
 - Abertura em vídeo com áudio após o toque/clique inicial.
-- Orientação horizontal solicitada em celulares e tentativa de tela cheia/bloqueio de paisagem.
-- Botão de início reposicionado ao lado do logotipo em telas horizontais baixas, preservando acesso mesmo quando o navegador não aceita tela cheia.
+- Interface móvel em retrato e paisagem, com acesso ao menu sem reprodução obrigatória do vídeo.
 - P&D em aerodinâmica, chassi, unidade de potência e confiabilidade.
 - Capacidade da fábrica, custos, duração e ganhos persistidos dos projetos.
 - Calendário oficial 2026 com 23 etapas, bandeiras dos países e traçados 2D próprios.
 - TL1, TL2 e TL3 ao vivo, com envio e recolhimento dos dois pilotos e acerto durante a sessão.
 - Classificação completa em Q1, Q2 e Q3, eliminações e grid de 22 carros.
-- Corrida 2D ao vivo com classificação estilo TV e escalas 1×, 2×, 3×, 4× e 8× recalibradas.
+- Corrida 2D ao vivo com classificação estilo TV e escalas 1×, 2×, 4× e 8×.
 - Torre de tempos com bandeira/nacionalidade, diferença em segundos ou voltas, indicação de box e status DNF.
 - Direção de prova com bandeiras verde, amarela, vermelha, preta e branca e quadriculada, além de Safety Car e Virtual Safety Car.
 - Acidentes, falhas mecânicas, abandonos, limites de pista, investigações e penalidades com consequências esportivas.
 - Estratégia individual de ritmo, motor, composto, janela de box e pit stop manual.
-- Combustível, ERS, DRS, tráfego, temperatura e danos alteram o ritmo e a confiabilidade em tempo real.
-- Voltas em 1× próximas do tempo real de cada circuito e aceleração progressiva até 8×.
+- Combustível em kg, ERS em MJ, aerodinâmica ativa simplificada, tráfego, temperaturas e danos alteram o ritmo e a confiabilidade em tempo real.
+- Relógio de corrida em 1× e avanço em 2×, 4× ou 8×.
 - Estratégias de uma, duas ou três paradas; parada obrigatória em prova seca e dois compostos.
 - Pit stop contabiliza entrada, serviço e saída, com perda diferente por circuito e serviço conforme equipe/mecânicos.
 - Seis fins de semana Sprint integrados, com classificação Sprint, prova curta, pontos próprios e continuidade para a classificação do GP.
@@ -56,7 +71,7 @@ Abra `http://localhost:8080` no navegador. O save é automático e fica no armaz
 - Pódio com fotos oficiais, troféus persistidos e histórico do resultado.
 - Classificações acumuladas de pilotos e construtores.
 - Identidade visual por escuderia e opções de escala de texto, alto contraste e redução de animações.
-- Simulação automatizada de todas as 23 etapas valida temporada completa, seis Sprints, campeonato, troféus, save e migração.
+- O calendário segue as 23 etapas em ordem. O fim de semana só é liberado na data marcada.
 
 ## Assets oficiais
 

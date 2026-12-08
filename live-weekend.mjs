@@ -1,5 +1,9 @@
-import { CIRCUITS_2026, DRIVERS_2026 } from "./data/game-data.mjs";
-import { recordRaceResult, recordSprintResult } from "./engine.mjs";
+import {
+  buildTrackModel, classifyFinish, COMPOUNDS, deltaAtDistance, driveStep, ERS_CAPACITY, initializeCar,
+  intervalAtGate, newTiming, recordTiming, stintFuel,
+} from "./race-physics.mjs";
+import { CIRCUITS_2026, DRIVERS_2026, REVELATION_DRIVERS } from "./data/game-data.mjs";
+import { createTechnicalState, recordRaceResult, recordSprintResult, setupScore } from "./engine.mjs";
 
 const TEAM = {
   mercedes:{name:"Mercedes",short:"MER",color:"#00d2be"}, ferrari:{name:"Ferrari",short:"FER",color:"#e8002d"}, mclaren:{name:"McLaren",short:"MCL",color:"#ff8700"},
@@ -7,27 +11,67 @@ const TEAM = {
   haas:{name:"Haas",short:"HAS",color:"#b6babd"}, audi:{name:"Audi",short:"AUD",color:"#f50537"}, williams:{name:"Williams",short:"WIL",color:"#64c4ff"},
   "aston-martin":{name:"Aston Martin",short:"AMR",color:"#006f62"}, cadillac:{name:"Cadillac",short:"CAD",color:"#c9a66b"},
 };
-const NATIONALITY = {"Kimi Antonelli":"it","George Russell":"gb","Lewis Hamilton":"gb","Charles Leclerc":"mc","Lando Norris":"gb","Oscar Piastri":"au","Max Verstappen":"nl","Isack Hadjar":"fr","Liam Lawson":"nz","Arvid Lindblad":"gb","Pierre Gasly":"fr","Franco Colapinto":"ar","Oliver Bearman":"gb","Esteban Ocon":"fr","Gabriel Bortoleto":"br","Nico Hülkenberg":"de","Carlos Sainz":"es","Alexander Albon":"th","Fernando Alonso":"es","Lance Stroll":"ca","Valtteri Bottas":"fi","Sergio Pérez":"mx"};
-const COUNTRY_LABEL={it:"ITA",gb:"GBR",mc:"MON",au:"AUS",nl:"NED",fr:"FRA",nz:"NZL",ar:"ARG",br:"BRA",de:"GER",es:"ESP",th:"THA",ca:"CAN",fi:"FIN",mx:"MEX"};
-const SPEED_FACTOR={1:1,2:1.25,3:1.8,4:3.33,8:20};
+const NATIONALITY = {"Kimi Antonelli":"it","George Russell":"gb","Lewis Hamilton":"gb","Charles Leclerc":"mc","Lando Norris":"gb","Oscar Piastri":"au","Max Verstappen":"nl","Isack Hadjar":"fr","Liam Lawson":"nz","Arvid Lindblad":"gb","Pierre Gasly":"fr","Franco Colapinto":"ar","Oliver Bearman":"gb","Esteban Ocon":"fr","Gabriel Bortoleto":"br","Nico Hülkenberg":"de","Carlos Sainz":"es","Alexander Albon":"th","Fernando Alonso":"es","Lance Stroll":"ca","Valtteri Bottas":"fi","Sergio Pérez":"mx","Yuki Tsunoda":"jp"};
+const COUNTRY_LABEL={it:"ITA",gb:"GBR",mc:"MON",au:"AUS",nl:"NED",fr:"FRA",nz:"NZL",ar:"ARG",br:"BRA",de:"GER",es:"ESP",th:"THA",ca:"CAN",fi:"FIN",mx:"MEX",jp:"JPN",pt:"POR"};
+const SPEED_FACTOR = { 1: 1, 2: 2, 3: 3, 4: 4, 8: 8 };
 const PIT_BASE={mercedes:2.35,ferrari:2.45,mclaren:2.32,"red-bull":2.28,"racing-bulls":2.65,alpine:2.75,haas:2.85,audi:2.70,williams:2.65,"aston-martin":2.72,cadillac:2.95};
-const COMPOUNDS={MACIO:{wear:1.28,dry:1.025,wet:.62,temp:98},MÉDIO:{wear:1,dry:1,wet:.64,temp:94},DURO:{wear:.76,dry:.982,wet:.66,temp:90},INTERMEDIÁRIO:{wear:1.05,dry:.82,wet:1.02,temp:82},CHUVA:{wear:.86,dry:.68,wet:1.06,temp:72}};
 const CONTROL={GREEN:{icon:"🟢",label:"PISTA LIVRE"},YELLOW:{icon:"🟡",label:"BANDEIRA AMARELA"},VSC:{icon:"VSC",label:"VIRTUAL SAFETY CAR"},SC:{icon:"SC",label:"SAFETY CAR"},RED:{icon:"🔴",label:"BANDEIRA VERMELHA"},BLACK_WHITE:{icon:"◩",label:"PRETA E BRANCA"},CHEQUERED:{icon:"🏁",label:"BANDEIRA QUADRICULADA"}};
 const fmtTime=s=>{const n=Math.max(0,Math.ceil(s)),m=Math.floor(n/60),x=n%60;return `${String(m).padStart(2,"0")}:${String(x).padStart(2,"0")}`};
 const clone=value=>JSON.parse(JSON.stringify(value));
 const clamp=(n,a=0,b=100)=>Math.max(a,Math.min(b,n));
 const rng=(seed)=>{let h=2166136261;for(const c of String(seed))h=Math.imul(h^c.charCodeAt(0),16777619);h+=0x6D2B79F5;h=Math.imul(h^(h>>>15),h|1);h^=h+Math.imul(h^(h>>>7),h|61);return((h^(h>>>14))>>>0)/4294967296};
-const lapTime=n=>{const sec=Math.max(58,n);return `${Math.floor(sec/60)}:${(sec%60).toFixed(3).padStart(6,"0")}`};
+const lapTime = value => {
+  if (!Number.isFinite(value)) return "—";
+  const milliseconds = Math.round(value * 1000);
+  const minutes = Math.floor(milliseconds / 60_000);
+  return `${minutes}:${((milliseconds % 60_000) / 1000).toFixed(3).padStart(6, "0")}`;
+};
 const slug=v=>v.normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-");
-const flagHtml=name=>{const code=NATIONALITY[name]||"";return code?`<span class="driver-flag"><img src="https://flagcdn.com/24x18/${code}.png" alt="${COUNTRY_LABEL[code]}" loading="eager"><em>${COUNTRY_LABEL[code]}</em></span>`:`<span class="driver-flag"><em>FIA</em></span>`};
+const nationality = name => NATIONALITY[name] || ({
+  Portugal: "pt", Japão: "jp", Brasil: "br", Itália: "it",
+})[REVELATION_DRIVERS.find(driver => driver.name === name)?.nationality];
+const flagHtml = name => {
+  const code = nationality(name);
+  if (!code) return "";
+  const emoji = String.fromCodePoint(...[...code].map(letter => letter.charCodeAt(0) + 127365));
+  return `<span class="driver-flag"><span aria-hidden="true">${emoji}</span><em>${COUNTRY_LABEL[code]}</em></span>`;
+};
+const esc = value => String(value).replace(/[&<>'"]/g, char => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
+})[char]);
+const portrait = driver => DRIVERS_2026.some(item => item.id === driver.id)
+  ? `<img src="assets/official/driver-${slug(driver.name)}.webp" alt="">`
+  : `<span class="live-driver-initials" aria-hidden="true">${esc(driver.name.split(/\s+/).slice(0, 2).map(part => part[0]).join(""))}</span>`;
+
 
 export const simulationSpeedMultiplier=value=>SPEED_FACTOR[value]||1;
-export function rankRaceDrivers(drivers,lapSeconds){return drivers.slice().sort((a,b)=>Number(a.retired)-Number(b.retired)||(b.progress-(b.penalty||0)/lapSeconds)-(a.progress-(a.penalty||0)/lapSeconds))}
+export function rankRaceDrivers(drivers,lapSeconds){return drivers.slice().sort((a,b)=>Number(Boolean(a.retired))-Number(Boolean(b.retired))||(b.progress-(b.penalty||0)/lapSeconds)-(a.progress-(a.penalty||0)/lapSeconds))}
 export function calculatePitTiming({pitLoss,teamId,crew=72,seed="pit"}){const service=clamp((PIT_BASE[teamId]||2.8)+(72-crew)*.012+(rng(seed)-.5)*.45,1.95,4.8),entry=pitLoss*.44,exit=pitLoss-entry;return{entry,service,exit,total:entry+service+exit}}
 
-function driverGrid(career,circuit){
-  return DRIVERS_2026.filter(d=>d.seasonStatus==="active").map((d,index)=>({
-    ...d,team:TEAM[d.teamId],controlled:career.team.drivers.some(x=>x.id===d.id),position:index+1,progress:Math.max(0,(22-index)*.002),best:null,last:null,
+export function developedCarRating(career, circuit) {
+  const stock = createTechnicalState(career.team).car;
+  const car = career.technical.car;
+  const weights = { aero: circuit.aero, chassis: circuit.tyre, power: circuit.power };
+  const gain = Object.entries(weights).reduce((total, [key, weight]) => total + (car[key] - stock[key]) * weight, 0);
+  return clamp(career.team.overall + gain / Object.values(weights).reduce((sum, weight) => sum + weight, 0));
+}
+
+export function driverGrid(career, circuit) {
+  const teamId = career.team.id.replace("team-2026-", "");
+  const lineup = career.team.drivers;
+  const active = DRIVERS_2026.filter(driver => driver.seasonStatus === "active");
+  const reserve = active.filter(driver => driver.teamId === teamId && !lineup.some(item => item.id === driver.id));
+  let seat = 0;
+  const grid = active.map(driver => {
+    if (driver.teamId === teamId) {
+      const starter = lineup[seat++];
+      return { ...starter, teamId, overall: starter.overall ?? starter.rating };
+    }
+    if (lineup.some(item => item.id === driver.id)) return { ...reserve.shift(), teamId: driver.teamId };
+    return driver;
+  });
+  return grid.map((d,index)=>({
+    ...d,team:TEAM[d.teamId],controlled:d.teamId===teamId,position:index+1,progress:Math.max(0,(22-index)*.002),best:null,last:null,
     tyre:100,tyreTemp:88,compound:index%3===0?"MÉDIO":"MACIO",startCompound:index%3===0?"MÉDIO":"MACIO",usedCompounds:[],engine:92,engineTemp:92,energy:100,ers:100,fuel:100,damage:0,trackWarnings:0,penalty:0,status:"RUNNING",retired:false,drs:false,speed:0,laps:0,inPit:false,pitRemaining:0,pitStops:0,plannedStops:circuit.tyre>80?2:1,pitHistory:[],pit:null,pitCooldown:0,lastPitLap:-20,totalPitTime:0,lastPitService:null,active:false,
     paceMode:"normal",engineMode:"standard",ersMode:"balanced",targetCompound:index%3===0?"DURO":"MÉDIO",pitLap:Math.max(8,Math.round(circuit.laps*.42)+(index%5)),eliminated:false,score:0,
   }));
@@ -36,10 +80,18 @@ function driverGrid(career,circuit){
 export function mountLiveWeekend(root,careerState,callbacks={}){
   let career=clone(careerState);
   const circuit=career.technical.weekend.circuit||CIRCUITS_2026[0];
-  const qa=new URLSearchParams(location.search).has("qa"),durationFor=phase=>qa?180:phase==="Q1"?1080:phase==="Q2"?900:phase==="Q3"?720:720;
+  const qa = new URLSearchParams(location.search).has("qa");
+  const durationFor = phase => ({ Q1: 1080, Q2: 900, Q3: 720, SQ: 600 })[phase] || 3600;
+  const track = buildTrackModel(circuit);
   const rainEvent=rng(`${career.saveId}:${circuit.id}:weather`)>0.64;
   const sim={phase:"practice",segment:"TL1",practice:1,elapsed:0,duration:durationFor("TL1"),speed:1,running:false,finished:false,drivers:driverGrid(career,circuit),selectedId:career.team.drivers[0]?.id,grid:null,sprintGrid:null,events:["Direção de prova: pista liberada."],radio:[{sender:"Lara",text:"Pista aberta. Confirme o programa dos dois carros.",priority:"normal"}],lastFrame:performance.now(),lastPaint:0,q1Out:[],q2Out:[],raceStarted:false,eventIndex:0,nextEventAt:240,raceControl:"GREEN",neutralRemaining:0,stats:{safetyCars:0,virtualSafetyCars:0,redFlags:0,retirements:0,penalties:0},weather:{condition:"SECO",air:24+Math.round(rng(circuit.id)*8),track:31+Math.round(rng(`${circuit.id}:track`)*12),rain:0,wet:0,forecast:rainEvent?"CHUVA PREVISTA":"ESTÁVEL"}};
   let raf=0,path=null,pathLength=1;
+  let accumulator = 0;
+  sim.camera = "track";
+  sim.mobileTab = "track";
+  sim.checkered = false;
+  const timingRows = new Map();
+  const playerCarRating = developedCarRating(career, circuit);
 
   const selected=()=>sim.drivers.find(d=>d.id===sim.selectedId)||sim.drivers[0];
   const isRaceSession=()=>sim.phase==="race"||sim.phase==="sprint";
@@ -47,58 +99,265 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
   const sessionLaps=()=>sim.phase==="sprint"?Math.max(18,Math.round(circuit.laps*.34)):circuit.laps;
   const sessionName=()=>sim.phase==="practice"?`TREINO LIVRE ${sim.practice}`:sim.phase==="sprint-qualifying"?"CLASSIFICAÇÃO SPRINT":sim.phase==="sprint"?"SPRINT":sim.phase==="qualifying"?sim.segment:sim.phase==="race"?"CORRIDA":"PÓDIO";
   const sessionColor=()=>sim.phase==="race"?"#e8002d":sim.phase==="sprint"?"#ff5c00":isQualifyingSession()?"#b45cff":"#d9a632";
-  const adjustedProgress=d=>d.progress-(d.penalty||0)/circuit.lapSeconds;
-  const order=()=>isRaceSession()?rankRaceDrivers(sim.drivers,circuit.lapSeconds):sim.drivers.slice().sort((a,b)=>(a.best??999)-(b.best??999));
+  const raceOrder = () => sim.drivers.slice().sort((a, b) =>
+    Number(a.retired) - Number(b.retired) || b.progress - a.progress);
+  const order = () => isRaceSession()
+    ? sim.finished ? classifyFinish(sim.drivers) : raceOrder()
+    : sim.drivers.slice().sort((a, b) => (a.best ?? Infinity) - (b.best ?? Infinity));
   const activeCount=()=>sim.segment==="Q2"?16:sim.segment==="Q3"?10:22;
   const leader=()=>order().find(d=>!d.retired);
-  const gapText=(d,lead=leader())=>{if(d.retired)return "DNF";if(d===lead)return "LÍDER";const gap=Math.max(0,adjustedProgress(lead)-adjustedProgress(d));return gap>=1?`+${Math.floor(gap)} VOLTA${gap>=2?"S":""}`:`+${(gap*circuit.lapSeconds).toFixed(3)}`};
+  const gapText = (driver, lead = leader()) => {
+    if (driver.retired) return "DNF";
+    if (!lead) return "—";
+    if (driver === lead) return "LÍDER";
+    const laps = Math.floor(lead.progress) - Math.floor(driver.progress);
+    if (sim.finished && laps > 0) return `+${laps} V`;
+    if (!sim.finished && lead.progress - driver.progress >= 1) return `+${Math.floor(lead.progress - driver.progress)} V`;
+    if (sim.finished && Number.isFinite(driver.finishTime) && Number.isFinite(lead.finishTime)) {
+      return `+${Math.max(0, driver.finishTime + driver.penalty - lead.finishTime - lead.penalty).toFixed(3)}`;
+    }
+    const interval = intervalAtGate(driver, lead);
+    return interval === null ? "—" : `+${interval.toFixed(3)}`;
+  };
   const raceControlMeta=()=>CONTROL[sim.raceControl]||CONTROL.GREEN;
 
   function render(){
     const rc=raceControlMeta();root.hidden=false;
-    root.innerHTML=`<div class="broadcast-shell" style="--session:${sessionColor()}">
-      <header class="broadcast-header"><div class="broadcast-brand"><img src="assets/media/capa-logo-horizontal.webp" alt="F1 Vale Gold Edition"><span>AO VIVO</span></div><div class="broadcast-event"><b>${circuit.flag} ${circuit.grandPrix} ${circuit.sprint?'<em class="sprint-badge">SPRINT</em>':""}</b><small>ETAPA ${circuit.round||CIRCUITS_2026.findIndex(c=>c.id===circuit.id)+1} · ${circuit.name}</small></div><div class="race-control-status" id="race-control-status" data-status="${sim.raceControl}"><strong>${rc.icon}</strong><span>${rc.label}</span></div><div class="broadcast-clock"><small>${sessionName()}</small><strong id="live-clock">${fmtTime(sim.duration)}</strong></div><button class="broadcast-exit" data-live="exit">SAIR E SALVAR</button></header>
-      <div class="sponsor-ribbon"><img src="assets/official/sponsor-pirelli.webp" alt="Pirelli"><img src="assets/official/sponsor-dhl.webp" alt="DHL"><img src="assets/official/sponsor-aws.webp" alt="AWS"><img src="assets/official/sponsor-aramco.webp" alt="Aramco"><span>TRANSMISSÃO OFICIAL DA SUA EQUIPE</span></div>
-      <main class="broadcast-main"><aside class="timing-tower"><div class="timing-title"><b>POS</b><span id="live-lap-label">TEMPO</span></div><div id="timing-list"></div></aside>
-      <section class="track-stage"><div class="track-heading"><div><span class="live-pill">● LIVE</span><h1>${sessionName()}</h1><div class="weather-hud"><b id="weather-condition">${sim.weather.condition}</b><span id="weather-values">AR ${sim.weather.air}° · PISTA ${sim.weather.track}° · MOLHADA ${Math.round(sim.weather.wet)}%</span><small>${sim.weather.forecast}</small></div></div><div class="speed-bank">${[1,2,3,4,8].map(x=>`<button data-live="speed" data-value="${x}" class="${sim.speed===x?"is-active":""}">${x}×</button>`).join("")}<button data-live="pause">${sim.running?"PAUSAR":"INICIAR"}</button></div></div>
-        <div class="track-map"><svg viewBox="0 0 1000 520" role="img" aria-label="Traçado de ${circuit.name}"><defs><filter id="track-glow"><feGaussianBlur stdDeviation="7" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs><path class="track-shadow" d="${circuit.trackPath}"/><path id="live-track-line" class="track-line" d="${circuit.trackPath}"/><g id="car-layer">${sim.drivers.map((d,i)=>`<g class="map-car ${d.controlled?"is-player":""}" data-car="${d.id}"><circle r="${d.controlled?11:7}" fill="${d.team.color}"/><text x="0" y="3">${i+1}</text></g>`).join("")}</g></svg><div class="race-control"><div class="race-control-flag" id="race-flag-icon" data-status="${sim.raceControl}">${rc.icon}</div><div><b id="race-flag-label">${rc.label}</b><span id="race-message">${sim.events[0]}</span></div></div></div>
-        <div id="session-summary" class="session-summary" hidden></div>
-      </section><aside class="pit-wall"><div class="pit-tabs"><button class="is-active">PIT WALL</button><button>TELEMETRIA</button></div><div id="driver-selector" class="driver-selector">${career.team.drivers.map(d=>`<button data-live="select-driver" data-id="${d.id}" class="${sim.selectedId===d.id?"is-active":""}"><img src="assets/official/driver-${slug(d.name)}.webp" alt="${d.name}"><span>${flagHtml(d.name)} ${d.name.split(" ").pop()}</span></button>`).join("")}</div><div id="telemetry-panel"></div></aside></main>
-      <footer class="broadcast-footer"><span id="phase-progress">${sessionName()}</span><div class="footer-track"><i id="phase-bar"></i></div><span>${sessionLaps()} VOLTAS · ${circuit.country.toUpperCase()}</span></footer>
+    root.innerHTML = `<div class="broadcast-shell" data-view="${sim.mobileTab}" style="--session:${sessionColor()}">
+      <header class="broadcast-header">
+        <div class="broadcast-brand"><b>VALE</b><span>RACE CONTROL</span></div>
+        <div class="broadcast-event"><b>${circuit.flag} ${esc(circuit.grandPrix)}</b><small>Etapa ${circuit.round} · ${(track.metres/1000).toFixed(3)} km</small></div>
+        <div class="race-control-status" id="race-control-status" data-status="${sim.raceControl}"><strong>${rc.icon}</strong><span>${rc.label}</span></div>
+        <div class="broadcast-clock"><small>${sessionName()}</small><strong id="live-clock">${fmtTime(sim.duration)}</strong></div>
+        <button class="broadcast-exit" data-live="exit">Sair <span>e salvar</span></button>
+      </header>
+      <div class="session-toolbar">
+        <div class="race-tabs" role="group" aria-label="Painel da corrida">
+          ${[["track","Pista"],["strategy","Estratégia"],["timing","Tempos"]].map(([key,label])=>`<button type="button" data-live="mobile-tab" data-value="${key}" aria-pressed="${sim.mobileTab===key}">${label}</button>`).join("")}
+        </div>
+        <div class="weather-hud"><b id="weather-condition">${sim.weather.condition}</b><span id="weather-values"></span></div>
+        <div class="speed-bank" aria-label="Velocidade da simulação">
+          ${[1, 2, 4, 8].map(speed => `<button data-live="speed" data-value="${speed}" aria-pressed="${sim.speed===speed}" class="${sim.speed===speed?"is-active":""}">${speed}×</button>`).join("")}
+          <button data-live="pause">${sim.running?"Pausar":sim.elapsed?"Continuar":"Iniciar"}</button>
+        </div>
+      </div>
+      <main class="broadcast-main">
+        <aside class="timing-tower" aria-label="Classificação ao vivo"><div class="timing-title"><b>POSIÇÃO</b><span id="live-lap-label">TEMPO</span></div><div id="timing-list"></div></aside>
+        <section class="track-stage">
+          <header class="track-heading"><div><p class="live-session-label">${sessionName()}</p><h1>${esc(circuit.name)}</h1></div><button class="camera-button" data-live="camera" aria-pressed="${sim.camera==="driver"}">Seguir piloto</button></header>
+          <div class="track-map">
+            <svg viewBox="0 0 1000 520" role="img" aria-label="Mapa esquemático de ${esc(circuit.name)}">
+              <path class="track-shadow" d="${circuit.trackPath}"/>
+              <path id="live-track-line" class="track-line" d="${circuit.trackPath}"/>
+              ${["1","2","3"].map((sector,index)=>`<path class="track-sector track-sector--${sector}" d="${circuit.trackPath}" pathLength="300" stroke-dasharray="98 202" stroke-dashoffset="${-index*100}"/>`).join("")}
+              <g class="sector-markers"></g>
+              <g id="car-layer">${sim.drivers.map((driver,index)=>`<g class="map-car ${driver.controlled?"is-player":""}" data-car="${esc(driver.id)}"><circle r="${driver.controlled?13:9}" fill="${driver.team.color}"/><text x="0" y="3">${index+1}</text></g>`).join("")}</g>
+            </svg>
+            <div class="track-key"><span>S1</span><span>S2</span><span>S3</span></div>
+          </div>
+          <div class="driver-dash" id="driver-dash" aria-label="Dados do piloto selecionado"></div>
+          <div class="race-control"><div class="race-control-flag" id="race-flag-icon" data-status="${sim.raceControl}">${rc.icon}</div><div><b id="race-flag-label">${rc.label}</b><span id="race-message">${esc(sim.events[0])}</span></div></div>
+          <div id="session-summary" class="session-summary" hidden></div>
+        </section>
+        <aside class="pit-wall">
+          <h2 class="pit-wall-heading">Estratégia e telemetria</h2>
+          <div id="driver-selector" class="driver-selector">${career.team.drivers.map(driver=>`<button data-live="select-driver" data-id="${esc(driver.id)}" class="${sim.selectedId===driver.id?"is-active":""}">${portrait(driver)}<span>${flagHtml(driver.name)} ${esc(driver.name.split(" ").pop())}</span></button>`).join("")}</div>
+          <div id="telemetry-panel"></div>
+        </aside>
+      </main>
+      <footer class="broadcast-footer"><span id="phase-progress">${sessionName()}</span><div class="footer-track"><i id="phase-bar"></i></div><span>${sim.weather.forecast}</span></footer>
     </div>`;
-    path=root.querySelector("#live-track-line");pathLength=path?.getTotalLength()||1;root.onclick=handleClick;root.oninput=handleInput;paint(true);
+    timingRows.clear();
+    path=root.querySelector("#live-track-line");pathLength=path?.getTotalLength()||1;
+    if (path) {
+      root.querySelector(".sector-markers").innerHTML = [0, 1, 2].map(index => {
+        const point = path.getPointAtLength(pathLength * index / 3);
+        return `<circle cx="${point.x}" cy="${point.y}" r="6"/><text x="${point.x}" y="${point.y - 18}">${index ? "S"+(index+1) : "LARGADA"}</text>`;
+      }).join("");
+    }
+    root.onclick=handleClick;root.oninput=handleInput;
+    root.onchange=event=>{if(event.target.dataset.setup)persist("Acerto atualizado durante a sessão.");};
+    paint(true);
   }
 
   function pitDetail(d){if(!d.inPit||!d.pit)return d.pitHistory.length?`Último pit: serviço ${d.pitHistory.at(-1).service.toFixed(2)}s · total ${d.pitHistory.at(-1).total.toFixed(2)}s`:"Nenhuma parada realizada";const p=d.pit,stage=p.elapsed<p.entry?"ENTRADA":p.elapsed<p.entry+p.service?"SERVIÇO":"SAÍDA";return `${stage} · ${Math.max(0,d.pitRemaining).toFixed(1)}s restantes · total previsto ${p.total.toFixed(2)}s`}
   function telemetryHtml(){
     const d=selected(),setup=career.technical.setup;
-    if(sim.phase==="practice")return `<section class="driver-live"><h2>${flagHtml(d.name)} ${d.name}</h2><p>${d.team.name} · ${d.active?"NA PISTA":"NOS BOXES"}</p><div class="telemetry-grid"><div><b id="tel-speed">${Math.round(d.speed)}</b><span>KM/H</span></div><div><b id="tel-tyre">${Math.round(d.tyre)}%</b><span>PNEUS</span></div><div><b id="tel-temp">${Math.round(d.engineTemp)}°</b><span>MOTOR</span></div><div><b id="tel-energy">${Math.round(d.energy)}%</b><span>ENERGIA</span></div></div><button class="pit-primary" data-live="toggle-track">${d.active?"RECOLHER AOS BOXES":"ENVIAR PARA A PISTA"}</button><h3>ACERTO EM TEMPO REAL</h3>${[["frontWing","ASA DIANTEIRA"],["rearWing","ASA TRASEIRA"],["suspension","SUSPENSÃO"],["brakeBalance","BALANÇO DE FREIO"]].map(([k,l])=>`<label class="live-range"><span>${l}<b>${setup[k]}</b></span><input data-setup="${k}" type="range" min="0" max="100" value="${setup[k]}"></label>`).join("")}</section>`;
-    if(isQualifyingSession())return `<section class="driver-live"><h2>${flagHtml(d.name)} ${d.name}</h2><p>${d.eliminated?"ELIMINADO":d.active?"VOLTA RÁPIDA":"NOS BOXES"}</p><div class="telemetry-grid"><div><b id="tel-speed">${Math.round(d.speed)}</b><span>KM/H</span></div><div><b id="tel-tyre">${Math.round(d.tyre)}%</b><span>PNEUS</span></div><div><b>${d.best?lapTime(d.best):"—"}</b><span>MELHOR</span></div><div><b>${d.position}</b><span>POSIÇÃO</span></div></div><button class="pit-primary" data-live="toggle-track" ${d.eliminated?"disabled":""}>${d.active?"ABORTAR VOLTA":"ENVIAR PARA VOLTA RÁPIDA"}</button><p class="strategy-note">${sim.phase==="sprint-qualifying"?"Sessão curta que define o grid da Sprint.":"Q1 elimina 6 pilotos, Q2 elimina mais 6 e Q3 define as dez primeiras posições."}</p></section>`;
-    if(isRaceSession())return `<section class="driver-live"><h2>${flagHtml(d.name)} ${d.name}</h2><p>P${d.position} · ${d.retired?d.status:`VOLTA ${Math.min(sessionLaps(),Math.floor(d.progress)+1)}/${sessionLaps()} · ${gapText(d)}`}</p><div class="telemetry-grid telemetry-grid--dense"><div><b id="tel-speed">${Math.round(d.speed)}</b><span>KM/H ${d.drs?"· DRS":""}</span></div><div><b id="tel-tyre">${Math.round(d.tyre)}%</b><span>${d.compound}</span></div><div><b id="tel-fuel">${Math.round(d.fuel)}%</b><span>COMBUSTÍVEL</span></div><div><b id="tel-ers">${Math.round(d.ers)}%</b><span>ERS</span></div><div><b id="tel-damage">${Math.round(d.damage)}%</b><span>DANOS</span></div><div><b id="tel-stops">${d.pitStops}/${d.plannedStops}</b><span>PARADAS</span></div></div><div class="pit-timing"><b>TEMPO DE BOX</b><span>${pitDetail(d)}</span><small>Perda-base desta pista: ${circuit.pitLoss}s + serviço</small></div><label class="control-label">RITMO<select data-strategy="paceMode"><option value="conserve" ${d.paceMode==="conserve"?"selected":""}>Poupar</option><option value="normal" ${d.paceMode==="normal"?"selected":""}>Normal</option><option value="attack" ${d.paceMode==="attack"?"selected":""}>Atacar</option></select></label><label class="control-label">MOTOR<select data-strategy="engineMode"><option value="conserve" ${d.engineMode==="conserve"?"selected":""}>Conservar</option><option value="standard" ${d.engineMode==="standard"?"selected":""}>Padrão</option><option value="push" ${d.engineMode==="push"?"selected":""}>Potência máxima</option></select></label><label class="control-label">ERS<select data-strategy="ersMode"><option value="harvest" ${d.ersMode==="harvest"?"selected":""}>Recarregar</option><option value="balanced" ${d.ersMode==="balanced"?"selected":""}>Equilibrado</option><option value="deploy" ${d.ersMode==="deploy"?"selected":""}>Atacar</option></select></label><label class="control-label">PLANO<select data-strategy="plannedStops">${[1,2,3].map(n=>`<option value="${n}" ${d.plannedStops===n?"selected":""}>${n} parada${n>1?"s":""}</option>`).join("")}</select></label><label class="control-label">PRÓXIMO PNEU<select data-strategy="targetCompound">${["MACIO","MÉDIO","DURO","INTERMEDIÁRIO","CHUVA"].map(c=>`<option ${d.targetCompound===c?"selected":""}>${c}</option>`).join("")}</select></label><label class="control-label">PRÓXIMO PIT<input data-strategy="pitLap" type="number" min="2" max="${sessionLaps()-1}" value="${d.pitLap}"></label><button class="pit-primary pit-stop" data-live="pit" ${d.inPit||d.retired||d.pitCooldown>0?"disabled":""}>${d.inPit?pitDetail(d):d.retired?"CARRO FORA":d.pitCooldown>0?"AGUARDE UMA VOLTA":"CHAMAR PARA O BOX"}</button><div class="team-radio"><b>RÁDIO DA EQUIPE</b>${sim.radio.slice(0,3).map(r=>`<p class="${r.priority}"><strong>${r.sender}</strong> ${r.text}</p>`).join("")}</div></section>`;
+    const header = `<h2>${flagHtml(d.name)} ${esc(d.name)}</h2><p class="driver-status"></p>`;
+    const send = `<button class="pit-primary" data-live="toggle-track" ${!d.controlled||d.eliminated||sim.finished?"disabled":""}>${d.active?"Recolher ao box":"Enviar à pista"}</button>`;
+    if(sim.phase==="practice")return `<section class="driver-live">${header}${send}<h3>Acerto do carro</h3>${[["frontWing","Asa dianteira"],["rearWing","Asa traseira"],["suspension","Suspensão"],["brakeBalance","Balanço de freio"]].map(([key,label])=>`<label class="live-range"><span>${label}<b>${setup[key]}</b></span><input data-setup="${key}" type="range" min="0" max="100" value="${setup[key]}" ${!d.controlled||sim.finished?"disabled":""}></label>`).join("")}</section>`;
+    if(isQualifyingSession())return `<section class="driver-live">${header}${send}<p class="strategy-note">A volta de saída fica fora da classificação. Envie os dois carros antes de iniciar o relógio.</p></section>`;
+    if(isRaceSession())return `<section class="driver-live">${raceReadout(d)}<fieldset class="strategy-controls" ${!d.controlled||sim.finished||d.retired?"disabled":""}><label class="control-label">RITMO<select data-strategy="paceMode"><option value="conserve" ${d.paceMode==="conserve"?"selected":""}>Poupar</option><option value="normal" ${d.paceMode==="normal"?"selected":""}>Normal</option><option value="attack" ${d.paceMode==="attack"?"selected":""}>Atacar</option></select></label><label class="control-label">MOTOR<select data-strategy="engineMode"><option value="conserve" ${d.engineMode==="conserve"?"selected":""}>Conservar</option><option value="standard" ${d.engineMode==="standard"?"selected":""}>Padrão</option><option value="push" ${d.engineMode==="push"?"selected":""}>Potência máxima</option></select></label><label class="control-label">ERS<select data-strategy="ersMode"><option value="harvest" ${d.ersMode==="harvest"?"selected":""}>Recarregar</option><option value="balanced" ${d.ersMode==="balanced"?"selected":""}>Equilibrado</option><option value="deploy" ${d.ersMode==="deploy"?"selected":""}>Atacar</option></select></label><label class="control-label">PLANO<select data-strategy="plannedStops">${(sim.phase==="sprint"?[0,1,2,3]:[1,2,3]).map(n=>`<option value="${n}" ${d.plannedStops===n?"selected":""}>${n} parada${n>1?"s":""}</option>`).join("")}</select></label><label class="control-label">PRÓXIMO PNEU<select data-strategy="targetCompound">${["MACIO","MÉDIO","DURO","INTERMEDIÁRIO","CHUVA"].map(c=>`<option ${d.targetCompound===c?"selected":""}>${c}</option>`).join("")}</select></label><label class="control-label">PRÓXIMO PIT<input data-strategy="pitLap" type="number" min="2" max="${sessionLaps()-1}" value="${d.pitLap}"></label><button class="pit-primary pit-stop" data-live="pit"></button></fieldset><div class="team-radio"></div></section>`;
     return `<section class="driver-live"><h2>Fim de semana concluído</h2><p>Resultado e troféu foram gravados no save.</p></section>`;
+  }
+
+  function raceReadout(driver) {
+    const remaining = Math.max(0, sessionLaps() - driver.progress);
+    const multiplier = { conserve: .93, standard: 1, push: 1.07 }[driver.engineMode];
+    const margin = driver.fuelKg - remaining * track.fuelPerLap * multiplier;
+    return `<div class="race-readout">
+      <h2>${flagHtml(driver.name)} ${esc(driver.name)}</h2>
+      <p>P${driver.position} · ${driver.retired ? esc(driver.status) : driver.finishTime !== null ? "Bandeirada" : gapText(driver)}</p>
+      <div class="strategy-stats">
+        <div><span>Combustível</span><strong>${driver.fuelKg.toFixed(1)} kg</strong></div>
+        <div><span>Margem estimada</span><strong class="${margin < 0 ? "low-fuel" : ""}">${margin >= 0 ? "+" : ""}${margin.toFixed(1)} kg</strong></div>
+        <div><span>Motor</span><strong>${Math.round(driver.engineTemp)} °C</strong></div>
+        <div><span>Freios</span><strong>${Math.round(driver.brakeTemp)} °C</strong></div>
+      </div>
+      <p class="pit-detail">${pitDetail(driver)}</p>
+    </div>`;
+  }
+
+  function paintDash(driver) {
+    const dash = root.querySelector("#driver-dash");
+    if (!dash) return;
+    const lap = driver.timing.best;
+    const delta = deltaAtDistance(driver, sim.elapsed);
+    const deltaLabel = delta === null ? "—" : `${delta > 0 ? "+" : ""}${delta.toFixed(3)}`;
+    const sectors = driver.timing.sectors.length ? driver.timing.sectors : driver.timing.last?.sectors || [];
+    const throttle = driver.speed > 0 ? driver.throttle : 0;
+    const brake = driver.speed > 0 ? driver.brake : 0;
+    const mode = driver.inPit || !driver.active ? "BOX" : driver.aeroOpen ? "AERO RETA" : "AERO CURVA";
+    dash.innerHTML = `
+      <div class="dash-driver"><b>${esc(driver.name)}</b><span>${driver.retired ? esc(driver.status) : mode}</span></div>
+      <div class="dash-primary">
+        <div class="dash-speed"><strong>${Math.round(driver.speed)}</strong><span>km/h</span></div>
+        <div class="dash-gear"><strong>${driver.speed >= 1 ? driver.gear : "N"}</strong><span>Marcha</span></div>
+        <div class="dash-rpm"><span>RPM <b>${driver.speed >= 1 ? driver.rpm : 0}</b></span><meter min="0" max="11000" value="${driver.speed >= 1 ? driver.rpm : 0}"></meter></div>
+        <div class="dash-delta ${delta > 0 ? "is-slower" : delta !== null ? "is-faster" : ""}"><strong>${deltaLabel}</strong><span>Δ volta</span></div>
+      </div>
+      <div class="dash-sectors">${[0,1,2].map(index=>`<div><span>S${index+1}</span><strong>${Number.isFinite(sectors[index]) ? sectors[index].toFixed(3) : "—"}</strong></div>`).join("")}<div><span>Melhor volta</span><strong>${lapTime(lap?.time)}</strong></div></div>
+      <div class="dash-electrics">
+        <div><span>Acelerador <b>${throttle}%</b></span><meter class="throttle" min="0" max="100" value="${throttle}"></meter></div>
+        <div><span>Freio <b>${brake}%</b></span><meter class="brake" min="0" max="100" value="${brake}"></meter></div>
+        <div><span>ERS <b>${driver.ersMJ.toFixed(2)} MJ</b></span><meter class="ers" min="0" max="${ERS_CAPACITY}" value="${driver.ersMJ}"></meter></div>
+      </div>
+      <div class="dash-resources"><span><b>${driver.compound}</b> · ${Math.round(driver.tyre)}% · ${Math.round(driver.tyreTemp)} °C · ${driver.tyreAge.toFixed(1)} V</span><span>${driver.fuelKg.toFixed(1)} kg</span><span>${driver.electricalPowerKW>0?"+" : ""}${driver.electricalPowerKW} kW</span></div>`;
+  }
+
+  function updateRacePanel(panel, driver) {
+    panel.querySelector(".race-readout").outerHTML = raceReadout(driver);
+    const radio = panel.querySelector(".team-radio");
+    radio.innerHTML = `<b>RÁDIO DA EQUIPE</b>${sim.radio.slice(0,3).map(item =>
+      `<p class="${item.priority}"><strong>${esc(item.sender)}</strong> ${esc(item.text)}</p>`).join("")}`;
+    const controls = panel.querySelector(".strategy-controls");
+    controls.disabled = !driver.controlled || driver.retired || driver.finishTime !== null || sim.finished;
+    const pit = controls.querySelector('[data-live="pit"]');
+    pit.disabled = sim.checkered || driver.inPit || driver.pitCooldown > 0;
+    pit.textContent = driver.inPit ? pitDetail(driver) : driver.retired ? "CARRO FORA" :
+      driver.pitCooldown > 0 ? "Aguarde uma volta" : driver.pitRequested ? "Cancelar parada" : "Chamar para o box";
+    for (const key of ["pitLap", "targetCompound"]) {
+      const field = controls.querySelector(`[data-strategy="${key}"]`);
+      if (field !== document.activeElement) field.value = driver[key];
+    }
+  }
+
+  function paintTiming(list, sorted, lead) {
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    for (const [index, driver] of sorted.entries()) {
+      let row = timingRows.get(driver.id);
+      if (!row) {
+        row = document.createElement("button");
+        row.type = "button";
+        row.dataset.live = "select-driver";
+        row.dataset.id = driver.id;
+        row.innerHTML = `<b></b><i style="--team:${driver.team.color}"></i><span>${flagHtml(driver.name)} <strong>${esc(driver.name.split(" ").pop().slice(0, 14))}</strong></span><small></small>`;
+        row.setAttribute("aria-label", driver.name);
+        timingRows.set(driver.id, row);
+      }
+      row.className = "timing-row";
+      row.classList.toggle("is-player", driver.controlled);
+      row.classList.toggle("is-out", driver.eliminated || driver.retired);
+      row.classList.toggle("is-pit", driver.inPit);
+      row.setAttribute("aria-pressed", String(driver.id === sim.selectedId));
+      row.firstElementChild.textContent = index + 1;
+      row.lastElementChild.textContent = isRaceSession()
+        ? driver.inPit ? `PIT ${driver.pitRemaining.toFixed(1)}s` : gapText(driver, lead)
+        : driver.best ? lapTime(driver.best) : "SEM TEMPO";
+      if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
+    }
+    if (focused && document.activeElement !== focused) focused.focus({ preventScroll: true });
   }
 
   function paint(force=false){
     const now=performance.now();if(!force&&now-sim.lastPaint<110)return;sim.lastPaint=now;const sorted=order(),lead=sorted.find(d=>!d.retired);sorted.forEach((d,i)=>d.position=i+1);
-    const list=root.querySelector("#timing-list");if(list)list.innerHTML=sorted.map((d,i)=>`<button class="timing-row ${d.controlled?"is-player":""} ${d.eliminated||d.retired?"is-out":""} ${d.inPit?"is-pit":""}" data-live="select-driver" data-id="${d.id}"><b>${i+1}</b><i style="--team:${d.team.color}"></i><span>${flagHtml(d.name)} <strong>${d.name.split(" ").pop().slice(0,10)}</strong></span><small>${isRaceSession()?(d.inPit?`PIT ${d.pitRemaining.toFixed(1)}s`:gapText(d,lead)):d.best?lapTime(d.best):"NO TIME"}</small></button>`).join("");
+    const list = root.querySelector("#timing-list");
+    if (list) paintTiming(list, sorted, lead);
     const lapLabel=root.querySelector("#live-lap-label");if(lapLabel)lapLabel.textContent=isRaceSession()?`VOLTA ${Math.min(sessionLaps(),Math.floor(lead?.progress||0)+1)}/${sessionLaps()}`:"TEMPO";
     const clock=root.querySelector("#live-clock");if(clock)clock.textContent=fmtTime(isRaceSession()?sim.elapsed:sim.duration-sim.elapsed);
     const bar=root.querySelector("#phase-bar");if(bar)bar.style.width=`${clamp((isRaceSession()?(lead?.progress||0)/sessionLaps():sim.elapsed/sim.duration)*100)}%`;
     const meta=raceControlMeta(),rc=root.querySelector("#race-control-status"),ri=root.querySelector("#race-flag-icon"),rl=root.querySelector("#race-flag-label");if(rc){rc.dataset.status=sim.raceControl;rc.querySelector("strong").textContent=meta.icon;rc.querySelector("span").textContent=meta.label}if(ri){ri.dataset.status=sim.raceControl;ri.textContent=meta.icon}if(rl)rl.textContent=meta.label;
-    const wc=root.querySelector("#weather-condition"),wv=root.querySelector("#weather-values");if(wc)wc.textContent=sim.weather.condition;if(wv)wv.textContent=`AR ${sim.weather.air}° · PISTA ${Math.round(sim.weather.track)}° · MOLHADA ${Math.round(sim.weather.wet)}%`;
-    const panel=root.querySelector("#telemetry-panel");if(panel&&(force||isRaceSession()))panel.innerHTML=telemetryHtml();else if(panel){const d=selected(),s=panel.querySelector("#tel-speed"),t=panel.querySelector("#tel-tyre"),m=panel.querySelector("#tel-temp"),e=panel.querySelector("#tel-energy");if(s)s.textContent=Math.round(d.speed);if(t)t.textContent=`${Math.round(d.tyre)}%`;if(m)m.textContent=`${Math.round(d.engineTemp)}°`;if(e)e.textContent=`${Math.round(d.energy)}%`}
-    for(const d of sim.drivers){const car=root.querySelector(`[data-car="${d.id}"]`);if(!car||d.eliminated&&isQualifyingSession()){if(car)car.style.opacity=".15";continue}const point=path?.getPointAtLength(((d.progress%1)+1)%1*pathLength);if(point)car.setAttribute("transform",`translate(${point.x} ${point.y})`);car.style.opacity=d.retired?".12":d.active||isRaceSession()?"1":".32"}
+    const wc=root.querySelector("#weather-condition"),wv=root.querySelector("#weather-values");if(wc)wc.textContent=sim.weather.condition;if(wv)wv.textContent=`AR ${sim.weather.air}° · PISTA ${Math.round(sim.weather.track)} °C · UMIDADE DA PISTA ${Math.round(sim.weather.wet)}%`;
+    const panel = root.querySelector("#telemetry-panel");
+    const driver = selected();
+    if (panel && force) panel.innerHTML = telemetryHtml();
+    if (panel && isRaceSession()) updateRacePanel(panel, driver);
+    if (panel && !isRaceSession()) {
+      const status = panel.querySelector(".driver-status");
+      if (status) status.textContent = driver.eliminated ? "Eliminado" : driver.active ? "Em pista" : "Nos boxes";
+    }
+    paintDash(driver);
+    const svg = path?.ownerSVGElement;
+    if (svg) {
+      const point = path.getPointAtLength(((driver.progress % 1 + 1) % 1) * pathLength);
+      svg.setAttribute("viewBox", sim.camera === "driver" ? `${point.x - 220} ${point.y - 130} 440 260` : "0 0 1000 520");
+    }
+    for(const d of sim.drivers){const car=root.querySelector(`[data-car="${CSS.escape(d.id)}"]`);if(!car||d.eliminated&&isQualifyingSession()){if(car)car.style.opacity=".15";continue}const point=path?.getPointAtLength(((d.progress%1)+1)%1*pathLength);if(point)car.setAttribute("transform",`translate(${point.x} ${point.y})`);car.style.opacity=d.retired?".12":d.active||isRaceSession()?"1":".32"}
   }
 
   function pushEvent(text,radio=null){sim.events.unshift(text);sim.events=sim.events.slice(0,20);const msg=root.querySelector("#race-message");if(msg)msg.textContent=text;if(radio){sim.radio.unshift(radio);sim.radio=sim.radio.slice(0,8)}}
   function setControl(status,duration=0,message=""){sim.raceControl=status;sim.neutralRemaining=duration;if(message)pushEvent(message)}
   function updateWeather(dt){if(rainEvent&&isRaceSession()){const lap=leader()?.progress||0,target=lap>sessionLaps()*.28&&lap<sessionLaps()*.72?72:0;sim.weather.rain+=Math.sign(target-sim.weather.rain)*Math.min(Math.abs(target-sim.weather.rain),dt*1.1)}sim.weather.wet=clamp(sim.weather.wet+(sim.weather.rain>8?dt*.7:-dt*.28));sim.weather.track=clamp(sim.weather.track+(sim.weather.rain>10?-dt*.03:dt*.008),18,48);sim.weather.condition=sim.weather.rain>48?"CHUVA FORTE":sim.weather.rain>8?"CHUVA":sim.weather.wet>18?"PISTA ÚMIDA":"SECO"}
-  function setupFit(){const s=career.technical.setup;return clamp(100-Math.abs(s.frontWing-(circuit.aero>78?72:circuit.power>82?38:54))*.3-Math.abs(s.suspension-(circuit.tyre>75?62:48))*.2)}
+  function setupFit(driver){return driver.controlled ? setupScore(career.technical, circuit) : 90;}
   const rivalTeamRating=id=>({mercedes:92,ferrari:89,mclaren:87,"red-bull":84,"racing-bulls":73,alpine:72,haas:68,audi:67,williams:66,"aston-martin":63,cadillac:61}[id]||68);
-  function practiceTick(dt){for(const d of sim.drivers){if(!d.controlled)d.active=rng(`${d.id}:${sim.practice}:${Math.floor(sim.elapsed/20)}`)>.18;if(!d.active)continue;const teamRating=d.teamId===career.team.id.replace("team-2026-","")?career.team.overall:rivalTeamRating(d.teamId),performance=(d.overall*.58+teamRating*.18+setupFit()*.24)/100,actualLap=circuit.lapSeconds*(1.085-(performance-.7)*.16);d.progress+=dt/actualLap;d.speed=175+performance*145+rng(`${d.id}:${Math.floor(sim.elapsed)}`)*18;d.tyre=clamp(d.tyre-dt/circuit.lapSeconds*(5+circuit.tyre/12));d.tyreTemp+=(COMPOUNDS[d.compound].temp-d.tyreTemp)*dt*.025;d.engineTemp=clamp(86+d.speed/20,80,122);d.energy=clamp(d.energy-dt*.018);if(Math.floor(d.progress)>d.laps){d.laps=Math.floor(d.progress);const time=actualLap*(.99+rng(`${d.id}:fp:${d.laps}`)*.025);d.last=time;d.best=Math.min(d.best??999,time)}}}
-  function qualifyingTick(dt){const contenders=sim.drivers.filter(d=>!d.eliminated).slice(0,activeCount());for(const d of contenders){if(!d.controlled)d.active=rng(`${d.id}:${sim.segment}:${Math.floor(sim.elapsed/22)}`)>.12;if(!d.active)continue;const teamRating=d.teamId===career.team.id.replace("team-2026-","")?career.team.overall:rivalTeamRating(d.teamId),performance=(d.overall*.68+teamRating*.22+setupFit()*.10)/100,actualLap=circuit.lapSeconds*(1.045-(performance-.7)*.13);d.progress+=dt/actualLap;d.speed=205+performance*128;d.tyre=clamp(d.tyre-dt/circuit.lapSeconds*9);if(Math.floor(d.progress)>d.laps){d.laps=Math.floor(d.progress);const time=actualLap*(.992+rng(`${d.id}:${sim.segment}:${d.laps}`)*.018);d.best=Math.min(d.best??999,time)}}}
-  function compoundGrip(d){const wet=sim.weather.wet,c=COMPOUNDS[d.compound]||COMPOUNDS.MÉDIO;if(wet>55)return c.wet;if(wet>18)return d.compound==="INTERMEDIÁRIO"?1.03:d.compound==="CHUVA"?.94:c.dry*(1-wet/180);return c.dry}
-  function chooseIncidentDriver(seed){const eligible=sim.drivers.filter(d=>!d.retired&&!d.inPit);return eligible[Math.floor(rng(seed)*eligible.length)]}
+  function clearCar(driver, race = false) {
+    const fuel = race ? stintFuel(track, sessionLaps()) : Math.max(12, track.fuelPerLap * 8);
+    initializeCar(driver, fuel);
+    driver.timing = newTiming(0, race && driver.progress >= 0);
+    driver.best = null;
+    driver.last = null;
+    driver.finishTime = null;
+  }
+
+  function driveCar(driver, dt, { gapSeconds, maxProgress, neutral } = {}) {
+    const qualifying = isQualifyingSession(), racing = isRaceSession();
+    const rating = driver.controlled ? playerCarRating : rivalTeamRating(driver.teamId);
+    const ability = (driver.overall * .6 + rating * .3 + setupFit(driver) * .1 - 82) / 480;
+    const reference = (qualifying ? 1.035 : racing ? 1 : .974) + ability;
+    const previous = driver.progress;
+    driver.progress += driveStep(driver, track, dt, {
+      performance: reference, trackTemp: sim.weather.track, wetness: sim.weather.wet, neutral,
+      gapSeconds, maxProgress, session: qualifying ? "qualifying" : racing ? "race" : "practice",
+      reliability: driver.controlled ? career.technical.car.reliability : 70,
+    });
+    recordTiming(driver, previous, driver.progress, sim.elapsed - dt, dt, driver.controlled,
+      ["RED", "SC", "VSC", "YELLOW"].includes(neutral));
+    driver.best = driver.timing.best?.time ?? null;
+    driver.last = driver.timing.last?.time ?? null;
+  }
+
+  function timedSessionTick(dt) {
+    const contenders = sim.drivers.filter(driver => !driver.eliminated).slice(0, activeCount());
+    for (const [index, driver] of contenders.entries()) {
+      if (!driver.controlled) driver.active = sim.elapsed >= 8 + index * 3;
+      if (!driver.active) continue;
+      if (driver.fuelKg < track.fuelPerLap * .2 || driver.tyre < 23) {
+        const best = driver.timing.best;
+        const oldProgress = Math.ceil(driver.progress);
+        clearCar(driver);
+        driver.timing = newTiming(sim.elapsed);
+        driver.timing.best = best;
+        driver.best = best?.time ?? null;
+        driver.progress = oldProgress;
+        driver.tyre = 100;
+        driver.active = !driver.controlled;
+        if (driver.controlled) pushEvent(`${driver.name} recolheu. Novo jogo e combustível disponíveis.`);
+        continue;
+      }
+      driveCar(driver, dt);
+    }
+  }
+  function chooseIncidentDriver(seed){const eligible=sim.drivers.filter(d=>!d.retired&&!d.inPit&&d.finishTime===null);return eligible[Math.floor(rng(seed)*eligible.length)]}
   function maybeRaceEvent(){
     if(sim.elapsed<sim.nextEventAt||sim.raceControl!=="GREEN")return;const index=sim.eventIndex++,roll=rng(`${career.saveId}:${circuit.id}:${sim.phase}:event:${index}`),lap=Math.floor(leader()?.progress||0)+1;sim.nextEventAt+=220+Math.round(rng(`${circuit.id}:spacing:${index}`)*160);
     if(roll<.07&&sim.stats.redFlags<1){sim.stats.redFlags++;setControl("RED",55,`🔴 Bandeira vermelha na volta ${lap}. Sessão interrompida; relógio e carros neutralizados.`);return}
@@ -107,52 +366,444 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
     if(roll<.39){setControl("YELLOW",28,`🟡 Bandeira amarela no setor ${1+index%3}. Ultrapassagens proibidas.`);return}
     if(roll<.49){const d=chooseIncidentDriver(`limits:${index}`);if(!d)return;d.trackWarnings++;setControl("BLACK_WHITE",18,`◩ Bandeira preta e branca para ${d.name}: limites de pista (${d.trackWarnings}/3).`);if(d.trackWarnings>=3){d.penalty+=5;sim.stats.penalties++;pushEvent(`${d.name} recebe +5s por reincidência nos limites de pista.`)}return}
     if(roll<.55&&sim.stats.retirements<4){const d=chooseIncidentDriver(`retirement:${index}`);if(!d)return;d.retired=true;d.status=rng(`cause:${index}`)>.5?"DNF · FALHA MECÂNICA":"DNF · ACIDENTE";d.speed=0;sim.stats.retirements++;setControl(roll<.525?"VSC":"YELLOW",roll<.525?65:32,`${d.name} abandona: ${d.status.replace("DNF · ","").toLowerCase()}.`);return}
-    const selectedDriver=sim.drivers.find(d=>d.controlled&&!d.retired);if(selectedDriver){const messages=["Ritmo estável. Cuide da temperatura dos pneus.","Janela de boxes atualizada conforme o tráfego.","Use o ERS na reta principal; DRS disponível se ficar a menos de um segundo.",rainEvent?"Chuva no radar. Prepare intermediários.":"Condições estáveis até a bandeirada."];pushEvent(`Rádio: ${messages[index%messages.length]}`,{sender:"Lara",text:messages[index%messages.length],priority:index%3===0?"urgent":"normal"})}
+    const selectedDriver=sim.drivers.find(d=>d.controlled&&!d.retired);if(selectedDriver){const messages=["Ritmo estável. Cuide da temperatura dos pneus.","Janela de boxes atualizada conforme o tráfego.","Piloto, use a energia elétrica em reta. O modo de ataque consome a reserva mais rápido.",rainEvent?"Chuva no radar. Prepare intermediários.":"Condições estáveis até a bandeirada."];pushEvent(`Rádio: ${messages[index%messages.length]}`,{sender:"Lara",text:messages[index%messages.length],priority:index%3===0?"urgent":"normal"})}
   }
   function updateControl(dt){if(!sim.neutralRemaining)return;sim.neutralRemaining-=dt;if(sim.neutralRemaining<=0){sim.neutralRemaining=0;setControl("GREEN",0,"🟢 Pista liberada. Bandeira verde e ultrapassagens autorizadas.")}}
-  function finishPit(d){const p=d.pit;d.inPit=false;d.tyre=100;d.compound=d.targetCompound;d.usedCompounds.push(d.compound);d.pitCooldown=1;d.totalPitTime+=p.total;d.pitHistory.push({...p,lap:d.lastPitLap,compound:d.compound});d.lastPitService=p.service;d.pit=null;d.pitRemaining=0;const nextFraction=(d.pitStops+1)/(d.plannedStops+1);d.pitLap=Math.max(Math.floor(d.progress)+2,Math.round(sessionLaps()*nextFraction));pushEvent(`${d.name}: serviço ${p.service.toFixed(2)}s, tempo total de box ${p.total.toFixed(2)}s, pneus ${d.compound.toLowerCase()}.`,d.controlled?{sender:"Diego",text:`Parada concluída em ${p.service.toFixed(2)}s; perda total ${p.total.toFixed(2)}s.`,priority:"normal"}:null)}
-  function raceTick(dt){
-    updateWeather(dt);updateControl(dt);maybeRaceEvent();const neutralFactor=sim.raceControl==="RED"?0:sim.raceControl==="SC"?.48:sim.raceControl==="VSC"?.62:sim.raceControl==="YELLOW"?.78:1;
-    for(const d of sim.drivers){
-      if(d.retired){d.speed=0;continue}d.active=true;let driveDt=dt;
-      if(d.inPit){const consumed=Math.min(driveDt,d.pitRemaining);d.pitRemaining-=consumed;d.pit.elapsed+=consumed;driveDt-=consumed;d.speed=d.pit.elapsed<d.pit.entry?80:d.pit.elapsed<d.pit.entry+d.pit.service?0:80;if(d.pitRemaining<=.001)finishPit(d);if(driveDt<=0)continue}
-      if(neutralFactor===0){d.speed=0;continue}
-      const controlled=d.controlled,paceBoost=controlled?(d.paceMode==="attack"?.035:d.paceMode==="conserve"?-.028:0):(rng(`${d.id}:mode:${Math.floor(sim.elapsed/40)}`)-.5)*.025,engineBoost=controlled?(d.engineMode==="push"?.022:d.engineMode==="conserve"?-.02:0):0,ersBoost=d.ersMode==="deploy"&&d.ers>5?.018:d.ersMode==="harvest"?-.012:0,teamRating=d.teamId===career.team.id.replace("team-2026-","")?career.team.overall:rivalTeamRating(d.teamId),tyreLife=clamp(.72+d.tyre/360,.70,1),damageFactor=1-d.damage/260,base=.88+(d.overall*.62+teamRating*.38-70)/500;
-      const ahead=order().filter(x=>!x.retired&&x!==d&&adjustedProgress(x)>adjustedProgress(d)).at(-1),gap=ahead?(adjustedProgress(ahead)-adjustedProgress(d))*circuit.lapSeconds:99;d.drs=sim.raceControl==="GREEN"&&d.progress>2&&gap<=1;const traffic=gap<.65&&!d.drs?.988:1,drsBoost=d.drs?.014:0;
-      const step=driveDt/circuit.lapSeconds*base*(1+paceBoost+engineBoost+ersBoost+drsBoost)*tyreLife*compoundGrip(d)*damageFactor*neutralFactor*traffic;d.progress+=step;d.speed=(190+base*115+(paceBoost+engineBoost+ersBoost+drsBoost)*180)*neutralFactor;
-      const wearPerLap=(8+circuit.tyre/11)*(COMPOUNDS[d.compound]?.wear||1)*(paceBoost>0?1.22:paceBoost<0?.82:1);d.tyre=clamp(d.tyre-step*wearPerLap);d.tyreTemp+=(COMPOUNDS[d.compound].temp+(paceBoost>0?7:0)-d.tyreTemp)*driveDt*.04;d.engineTemp=clamp(d.engineTemp+driveDt*((engineBoost>.01?.11:-.025)+(d.engineTemp<99?.025:0)),82,132);d.fuel=clamp(d.fuel-step*(100/sessionLaps())*(d.engineMode==="push"?1.08:d.engineMode==="conserve"?.94:1));d.ers=clamp(d.ers+driveDt*(d.ersMode==="harvest"?.28:d.ersMode==="deploy"?-.42:.04));d.energy=d.ers;
-      const lap=Math.floor(d.progress);if(lap>d.laps){d.laps=lap;if(d.pitCooldown>0)d.pitCooldown--}const scheduled=d.pitStops<d.plannedStops&&lap>=d.pitLap,emergency=d.tyre<19||d.fuel<2||d.damage>55;if(!d.inPit&&d.pitCooldown===0&&(scheduled||emergency)&&lap<sessionLaps()-1)startPit(d,false);if(sim.weather.wet>35&&!["INTERMEDIÁRIO","CHUVA"].includes(d.compound)&&!d.inPit&&d.pitCooldown===0){d.targetCompound=sim.weather.wet>62?"CHUVA":"INTERMEDIÁRIO";startPit(d,false)}if(d.tyre<8)d.progress-=driveDt/circuit.lapSeconds*.22;if(d.engineTemp>124){d.progress-=driveDt/circuit.lapSeconds*.12;d.damage=clamp(d.damage+driveDt*.012)}if(d.fuel<=0)d.progress-=driveDt/circuit.lapSeconds*.45;
-    }
-    const lead=leader();if(lead&&lead.progress>=sessionLaps())sim.phase==="sprint"?finishSprint():finishRace();
+  function finishPit(d){const p=d.pit;d.inPit=false;d.tyre=100;d.compound=p.compound;d.tyreTemp=COMPOUNDS[d.compound].cold;d.tyreAge=0;d.usedCompounds.push(d.compound);d.pitCooldown=1;d.totalPitTime+=p.total;d.pitHistory.push({...p,lap:d.lastPitLap,compound:d.compound});d.lastPitService=p.service;d.pit=null;d.pitRemaining=0;const nextFraction=(d.pitStops+1)/(d.plannedStops+1);d.pitLap=clamp(Math.round(sessionLaps()*nextFraction),Math.floor(d.progress)+2,sessionLaps()-1);pushEvent(`${d.name}: serviço ${p.service.toFixed(2)}s, tempo total de box ${p.total.toFixed(2)}s, pneus ${d.compound.toLowerCase()}.`,d.controlled?{sender:"Diego",text:`Parada concluída em ${p.service.toFixed(2)}s; perda total ${p.total.toFixed(2)}s.`,priority:"normal"}:null)}
+  function neutralRaceStep(driver) {
+    driver.speed = driver.velocity = driver.throttle = driver.brake = driver.electricalPowerKW = 0;
+    driver.aeroOpen = false;
+    driver.timing.valid = false;
   }
-  function tick(now){const raw=Math.min(.08,(now-sim.lastFrame)/1000);sim.lastFrame=now;if(sim.running&&!sim.finished){const dt=raw*(qa?3000:simulationSpeedMultiplier(sim.speed));sim.elapsed+=dt;if(sim.phase==="practice")practiceTick(dt);if(isQualifyingSession())qualifyingTick(dt);if(isRaceSession())raceTick(dt);if(!isRaceSession()&&sim.elapsed>=sim.duration&&!sim.finished)finishSession();paint()}raf=requestAnimationFrame(tick)}
 
-  function ensureAiLapTimes(){
-    if(sim.phase!=="practice"&&!isQualifyingSession())return;
-    const eligible=isQualifyingSession()?sim.drivers.filter(d=>!d.eliminated).slice(0,activeCount()):sim.drivers;
-    for(const d of eligible){
-      if(d.controlled||d.best)continue;
-      const teamRating=d.teamId===career.team.id.replace("team-2026-","")?career.team.overall:rivalTeamRating(d.teamId);
-      const performance=isQualifyingSession()?(d.overall*.68+teamRating*.22+setupFit()*.10)/100:(d.overall*.58+teamRating*.18+setupFit()*.24)/100;
-      const base=isQualifyingSession()?circuit.lapSeconds*(1.045-(performance-.7)*.13):circuit.lapSeconds*(1.085-(performance-.7)*.16);
-      d.best=base*(.993+rng(`${d.id}:${sim.segment}:fallback`)*.017);
+  function raceTick(dt) {
+    updateWeather(dt);
+    if (!sim.checkered) {
+      updateControl(dt);
+      maybeRaceEvent();
+    }
+    const neutral = sim.raceControl;
+    if (neutral === "RED") {
+      for (const driver of sim.drivers) neutralRaceStep(driver);
+      return;
+    }
+    sim.wetRace ||= sim.weather.wet >= 18;
+    const running = raceOrder().filter(driver => !driver.retired && driver.finishTime === null);
+    const constrained = ["SC", "VSC", "YELLOW"].includes(neutral);
+    let ahead = null;
+    for (const driver of running) {
+      let available = dt;
+      if (driver.inPit) {
+        const used = Math.min(available, driver.pitRemaining);
+        driver.pitRemaining -= used;
+        driver.pit.elapsed += used;
+        available -= used;
+        const rolling = driver.pit.elapsed < driver.pit.entry || driver.pit.elapsed >= driver.pit.entry + driver.pit.service;
+        driver.speed = rolling ? 80 : 0;
+        driver.velocity = driver.speed / 3.6;
+        driver.throttle = driver.brake = driver.electricalPowerKW = 0;
+        driver.aeroOpen = false;
+        if (driver.pitRemaining < 1e-6) finishPit(driver);
+        if (available < 1e-6) continue;
+      }
+
+      const oldLap = Math.floor(driver.progress);
+      const gapSeconds = ahead
+        ? Math.max(0, ahead.progress - driver.progress) * track.metres / Math.max(18, ahead.velocity)
+        : Infinity;
+      const maxProgress = constrained && ahead ? Math.max(driver.progress, ahead.progress - 8 / track.metres) : Infinity;
+      driveCar(driver, available, { gapSeconds, maxProgress, neutral });
+      ahead = driver;
+
+      const lap = Math.floor(driver.progress);
+      if (lap > oldLap) {
+        driver.laps = lap;
+        if (driver.pitCooldown > 0) driver.pitCooldown--;
+        if (sim.checkered || lap >= sessionLaps()) {
+          driver.finishTime = driver.timing.passes.at(-1).time;
+          driver.progress = lap;
+          driver.speed = driver.velocity = 0;
+          if (!sim.checkered) {
+            sim.checkered = true;
+            sim.finishDeadline = sim.elapsed + circuit.lapSeconds * 3.5;
+            setControl("CHEQUERED", 0, "Bandeira quadriculada. Os carros completam a volta em andamento.");
+          }
+          continue;
+        }
+      }
+      if (driver.fuelKg <= 0 || driver.damage >= 100) {
+        driver.retired = true;
+        driver.status = driver.fuelKg <= 0 ? "DNF · SEM COMBUSTÍVEL" : "DNF · FALHA MECÂNICA";
+        driver.speed = driver.velocity = 0;
+        sim.stats.retirements++;
+        pushEvent(`${driver.name} abandona: ${driver.status.split(" · ")[1].toLowerCase()}.`);
+        ahead = null;
+        continue;
+      }
+      if (sim.checkered || driver.pitCooldown > 0 || lap >= sessionLaps() - 1) continue;
+      const wetNeeded = sim.weather.wet > 34 && COMPOUNDS[driver.compound].water === 0;
+      const dries = sim.weather.wet < 13 && COMPOUNDS[driver.compound].water > 0 && !driver.controlled;
+      const scheduled = lap >= driver.pitLap && driver.pitStops < driver.plannedStops;
+      if (wetNeeded && !driver.controlled) {
+        driver.targetCompound = sim.weather.wet > 63 ? "CHUVA" : "INTERMEDIÁRIO";
+        driver.pitRequested = true;
+      } else if (dries) {
+        driver.targetCompound = "MÉDIO";
+        driver.pitRequested = true;
+      } else if (scheduled || (!driver.controlled && driver.tyre < 18)) {
+        driver.pitRequested = true;
+      }
+      if (driver.pitRequested && driver.progress % 1 >= .94) startPit(driver);
+    }
+    if (sim.checkered && sim.elapsed >= sim.finishDeadline) {
+      for (const driver of sim.drivers.filter(item => !item.retired && item.finishTime === null)) {
+        driver.retired = true;
+        driver.status = "DNF · SEM BANDEIRADA";
+        sim.stats.retirements++;
+      }
+    }
+    if (sim.drivers.every(driver => driver.retired || driver.finishTime !== null)) {
+      if (sim.phase === "sprint") finishSprint();
+      else finishRace();
     }
   }
-  function finishSession(){sim.running=false;sim.finished=true;sim.elapsed=sim.duration;ensureAiLapTimes();if(sim.phase==="practice")finishPractice();else if(isQualifyingSession())finishQualifying();else if(sim.phase==="sprint")finishSprint();else if(sim.phase==="race")finishRace()}
-  function finishPractice(){const sorted=order();career.technical.weekend.practiceRuns.push({session:`TL${sim.practice}`,pace:Math.round(100-(sorted[0]?.best||80)),setup:Math.round(Object.values(career.technical.setup).reduce((a,b)=>a+b,0)/4),tyreWear:Math.round(100-(selected()?.tyre||100))});career.technical.weekend.telemetry={pace:Math.round(100-(selected()?.best||80)),setup:Math.round(Object.values(career.technical.setup).reduce((a,b)=>a+b,0)/4),tyreWear:Math.round(100-(selected()?.tyre||100)),confidence:68+sim.practice*8};const button=circuit.sprint?"AVANÇAR PARA CLASSIFICAÇÃO SPRINT":sim.practice<3?`AVANÇAR PARA TL${sim.practice+1}`:"AVANÇAR PARA CLASSIFICAÇÃO";showSummary(`TL${sim.practice} CONCLUÍDO`,sorted.slice(0,10),button);persist(`TL${sim.practice} concluído em ${circuit.name}.`)}
-  function finishQualifying(){const sorted=order().filter(d=>!d.eliminated);if(sim.phase==="sprint-qualifying"){const grid=sorted.slice();grid.forEach((d,i)=>d.position=i+1);sim.sprintGrid=grid;showSummary("GRID DA SPRINT DEFINIDO",grid.slice(0,10),"INICIAR SPRINT");persist(`Grid da Sprint definido para ${circuit.name}.`);return}if(sim.segment==="Q1"){const out=sorted.slice(16);out.forEach(d=>d.eliminated=true);sim.q1Out=out;showSummary("Q1 CONCLUÍDO",sorted.slice(0,16),"AVANÇAR PARA Q2")}else if(sim.segment==="Q2"){const out=sorted.slice(10);out.forEach(d=>d.eliminated=true);sim.q2Out=out;showSummary("Q2 CONCLUÍDO",sorted.slice(0,10),"AVANÇAR PARA Q3")}else{const top=sorted.slice(0,10),grid=[...top,...sim.q2Out,...sim.q1Out];grid.forEach((d,i)=>d.position=i+1);sim.grid=grid;career.technical.weekend.qualifying=grid.map(d=>({driverId:d.id,name:d.name,teamId:d.teamId,position:d.position,bestLap:d.best}));career.technical.weekend.phase="grid-set";showSummary("GRID DE LARGADA DEFINIDO",grid.slice(0,10),"INICIAR CORRIDA");persist(`Grid completo definido para ${circuit.name}.`)}}
-  function showSummary(title,drivers,button){const box=root.querySelector("#session-summary");if(!box)return;box.hidden=false;box.innerHTML=`<div class="summary-card"><p class="eyebrow">RESULTADO OFICIAL</p><h2>${title}</h2><div class="summary-results">${drivers.slice(0,10).map((d,i)=>`<span><b>P${i+1}</b><i style="--team:${d.team.color}"></i>${flagHtml(d.name)} ${d.name}<small>${isRaceSession()?gapText(d,drivers[0]):d.best?lapTime(d.best):"—"}</small></span>`).join("")}</div><button class="pit-primary" data-live="next-session">${button}</button></div>`}
-  function resetDrivers(keepGrid=false){for(const [i,d] of sim.drivers.entries()){d.active=false;d.best=null;d.last=null;d.tyre=100;d.tyreTemp=88;d.energy=100;d.ers=100;d.engineTemp=92;d.speed=0;d.laps=0;d.inPit=false;d.eliminated=keepGrid?d.eliminated:false;if(!keepGrid)d.progress=(22-i)*.002}}
+
+  function tick(now) {
+    const wallTime = Math.min(.08, (now - sim.lastFrame) / 1000);
+    sim.lastFrame = now;
+    accumulator += wallTime * (qa ? 4400 : simulationSpeedMultiplier(sim.speed));
+    const step = .25;
+    while (accumulator >= step && sim.running && !sim.finished) {
+      const dt = isRaceSession() ? step : Math.min(step, sim.duration - sim.elapsed);
+      if (dt <= 0) { finishSession(); break; }
+      accumulator -= dt;
+      sim.elapsed += dt;
+      if (isRaceSession()) raceTick(dt);
+      else {
+        timedSessionTick(dt);
+        if (sim.elapsed >= sim.duration) finishSession();
+      }
+    }
+    paint();
+    if (sim.running) raf = requestAnimationFrame(tick);
+  }
+
+  function saveTelemetry() {
+    const weekend = career.technical.weekend;
+    weekend.telemetryReport ||= {};
+    weekend.telemetryReport[sim.segment] = sim.drivers.filter(driver => driver.controlled).map(driver => ({
+      id: driver.id, name: driver.name, best: driver.timing.best, last: driver.timing.last,
+      completedLaps: Math.floor(driver.progress), fuelKg: +driver.fuelKg.toFixed(2),
+      pitHistory: driver.pitHistory.map(stop => ({ lap: stop.lap + 1, compound: stop.compound, time: +stop.total.toFixed(2) })),
+    }));
+  }
+  function finishSession(){sim.running=false;sim.finished=true;sim.elapsed=sim.duration;saveTelemetry();if(sim.phase==="practice")finishPractice();else if(isQualifyingSession())finishQualifying();else if(sim.phase==="sprint")finishSprint();else if(sim.phase==="race")finishRace()}
+  function finishPractice(){const sorted=order();career.technical.weekend.practiceRuns.push({session:`TL${sim.practice}`,pace:sorted[0]?.best ?? null,setup:Math.round(Object.values(career.technical.setup).reduce((a,b)=>a+b,0)/4),tyreWear:Math.round(100-(selected()?.tyre||100))});career.technical.weekend.telemetry={pace:selected()?.best ?? null,setup:Math.round(Object.values(career.technical.setup).reduce((a,b)=>a+b,0)/4),tyreWear:Math.round(100-(selected()?.tyre||100)),confidence:68+sim.practice*8};const button=circuit.sprint?"AVANÇAR PARA CLASSIFICAÇÃO SPRINT":sim.practice<3?`AVANÇAR PARA TL${sim.practice+1}`:"AVANÇAR PARA CLASSIFICAÇÃO";showSummary(`TL${sim.practice} CONCLUÍDO`,sorted.slice(0,10),button);persist(`TL${sim.practice} concluído em ${circuit.name}.`)}
+  function finishQualifying(){const sorted=order().filter(d=>!d.eliminated);if(sim.phase==="sprint-qualifying"){const grid=sorted.slice();grid.forEach((d,i)=>d.position=i+1);sim.sprintGrid=grid;showSummary("GRID DA SPRINT DEFINIDO",grid.slice(0,10),"INICIAR SPRINT");persist(`Grid da Sprint definido para ${circuit.name}.`);return}if(sim.segment==="Q1"){const out=sorted.slice(16);out.forEach(d=>d.eliminated=true);sim.q1Out=out;showSummary("Q1 CONCLUÍDO",sorted.slice(0,16),"AVANÇAR PARA Q2");persist("Telemetria de Q1 gravada.")}else if(sim.segment==="Q2"){const out=sorted.slice(10);out.forEach(d=>d.eliminated=true);sim.q2Out=out;showSummary("Q2 CONCLUÍDO",sorted.slice(0,10),"AVANÇAR PARA Q3");persist("Telemetria de Q2 gravada.")}else{const top=sorted.slice(0,10),grid=[...top,...sim.q2Out,...sim.q1Out];grid.forEach((d,i)=>d.position=i+1);sim.grid=grid;career.technical.weekend.qualifying=grid.map(d=>({driverId:d.id,name:d.name,teamId:d.teamId,position:d.position,bestLap:d.best}));career.technical.weekend.phase="grid-set";showSummary("GRID DE LARGADA DEFINIDO",grid.slice(0,10),"INICIAR CORRIDA");persist(`Grid completo definido para ${circuit.name}.`)}}
+  function showMobileTab(value) {
+    sim.mobileTab = value;
+    root.querySelector(".broadcast-shell").dataset.view = value;
+    root.querySelectorAll('[data-live="mobile-tab"]').forEach(item => {
+      item.setAttribute("aria-pressed", String(item.dataset.value === value));
+    });
+  }
+  function showSummary(title,drivers,button){showMobileTab("track");const pause=root.querySelector('[data-live="pause"]');if(pause)pause.disabled=true;const box=root.querySelector("#session-summary");if(!box)return;box.hidden=false;box.innerHTML=`<div class="summary-card"><p class="eyebrow">Resultado da sessão</p><h2>${title}</h2><div class="summary-results">${drivers.slice(0,10).map((d,i)=>`<span><b>P${i+1}</b><i style="--team:${d.team.color}"></i>${flagHtml(d.name)} ${esc(d.name)}<small>${isRaceSession()?gapText(d,drivers[0]):d.best?lapTime(d.best):"—"}</small></span>`).join("")}</div><button class="pit-primary" data-live="next-session">${button}</button></div>`}
+  function resetDrivers(keepGrid = false) {
+    accumulator = 0;
+    for (const driver of sim.drivers) {
+      Object.assign(driver, { active: false, tyre: 100, laps: 0, inPit: false, progress: 0 });
+      if (!keepGrid) driver.eliminated = false;
+      clearCar(driver);
+    }
+  }
   function nextSession(){const box=root.querySelector("#session-summary");if(box)box.hidden=true;sim.finished=false;sim.elapsed=0;sim.running=false;if(sim.phase==="practice"&&circuit.sprint){sim.phase="sprint-qualifying";sim.segment="SQ";sim.duration=durationFor("SQ");resetDrivers()}else if(sim.phase==="practice"&&sim.practice<3){sim.practice++;sim.segment=`TL${sim.practice}`;sim.duration=durationFor(sim.segment);resetDrivers()}else if(sim.phase==="practice"||sim.phase==="sprint"){sim.phase="qualifying";sim.segment="Q1";sim.duration=durationFor("Q1");sim.q1Out=[];sim.q2Out=[];resetDrivers()}else if(sim.phase==="sprint-qualifying"){startRaceLike("sprint");return}else if(sim.phase==="qualifying"&&sim.segment==="Q1"){sim.segment="Q2";sim.duration=durationFor("Q2");resetDrivers(true)}else if(sim.phase==="qualifying"&&sim.segment==="Q2"){sim.segment="Q3";sim.duration=durationFor("Q3");resetDrivers(true)}else if(sim.phase==="qualifying"){startRaceLike("race");return}render()}
-  function startRaceLike(type){sim.phase=type;sim.segment=type==="sprint"?"SPRINT":"RACE";sim.duration=circuit.lapSeconds*sessionLaps();sim.elapsed=0;sim.finished=false;sim.running=false;sim.raceStarted=true;sim.eventIndex=0;sim.nextEventAt=240;sim.raceControl="GREEN";sim.neutralRemaining=0;const grid=(type==="sprint"?sim.sprintGrid:sim.grid)||order();sim.drivers=grid.map((d,i)=>{const compound=i<10?"MACIO":"MÉDIO",planned=type==="sprint"?0:(circuit.tyre>82?2:1),firstPit=Math.max(5,Math.round(sessionLaps()/(planned+1))+(i%5)-2);return{...d,eliminated:false,active:true,progress:(grid.length-i)*.003,position:i+1,best:null,last:null,tyre:100,tyreTemp:82,compound,startCompound:compound,usedCompounds:[compound],pitStops:0,plannedStops:planned,pitHistory:[],pit:null,pitRemaining:0,pitCooldown:0,lastPitLap:-20,totalPitTime:0,lastPitService:null,engineTemp:91,energy:100,ers:100,fuel:100,damage:0,trackWarnings:0,penalty:0,status:"RUNNING",retired:false,drs:false,pitLap:firstPit,targetCompound:compound==="MACIO"?"MÉDIO":"DURO",inPit:false}});pushEvent(type==="sprint"?"Luzes apagadas: Sprint iniciada. Não há parada obrigatória.":"Formação concluída. Em pista seca, todos devem usar dois compostos e realizar ao menos uma parada.");render()}
-  function startPit(d,manual=true){const lap=Math.floor(d.progress);if(d.inPit||d.retired)return false;if(d.pitCooldown>0||lap===d.lastPitLap){if(manual)pushEvent(`${d.name}: chamada aos boxes recusada; aguarde completar outra volta.`);return false}if(lap>=sessionLaps()-1){if(manual)pushEvent(`${d.name}: janela de boxes encerrada.`);return false}if(sim.weather.wet<18&&d.pitStops===0&&d.targetCompound===d.startCompound)d.targetCompound=d.startCompound==="MACIO"?"MÉDIO":"DURO";const ops=career.team.staff.filter(x=>x.department==="Operações"||x.department==="Corrida"),crew=d.controlled?Math.round(ops.reduce((a,x)=>a+x.rating,0)/Math.max(1,ops.length)):72,{entry,service,exit,total}=calculatePitTiming({pitLoss:circuit.pitLoss||22,teamId:d.teamId,crew,seed:`${d.id}:pit:${d.pitStops}:${lap}`});d.inPit=true;d.pitStops++;d.lastPitLap=lap;d.lastPitService=service;d.pit={entry,service,exit,total,elapsed:0};d.pitRemaining=total;pushEvent(`${d.name} entra nos boxes: entrada ${entry.toFixed(1)}s + serviço ${service.toFixed(2)}s + saída ${exit.toFixed(1)}s = ${total.toFixed(2)}s.`);return true}
-  function raceRows(){const dry=sim.weather.wet<18;for(const d of sim.drivers)if(sim.phase==="race"&&dry&&d.pitStops===0&&!d.retired){d.penalty+=20;sim.stats.penalties++;pushEvent(`${d.name}: +20s por não cumprir a parada obrigatória.`)}const result=order();result.forEach((d,i)=>d.position=i+1);return result.map((d,i)=>({driverId:d.id,name:d.name,teamId:d.teamId,teamName:d.team.name,flag:NATIONALITY[d.name]?COUNTRY_LABEL[NATIONALITY[d.name]]:"FIA",position:i+1,compound:d.compound,tyre:Math.round(d.tyre),pitStops:d.pitStops,pitService:d.lastPitService,totalPitTime:Number(d.totalPitTime.toFixed(2)),penalty:d.penalty,status:d.retired?"DNF":"FINISHED",reason:d.retired?d.status:null,ruleCompliant:sim.phase==="sprint"||!dry||d.pitStops>0,gap:i===0?0:Number(Math.max(0,(adjustedProgress(result[0])-adjustedProgress(d))*circuit.lapSeconds).toFixed(3))}))}
-  function finishSprint(){if(sim.finished)return;sim.running=false;sim.finished=true;sim.raceControl="CHEQUERED";const rows=raceRows(),saved=recordSprintResult(career,rows,{...sim.stats});if(saved.ok)career=saved.state;persist(saved.reason);showSummary("SPRINT CONCLUÍDA",order().slice(0,10),"AVANÇAR PARA CLASSIFICAÇÃO")}
-  function finishRace(){if(sim.finished&&sim.phase==="podium")return;sim.running=false;sim.finished=true;sim.raceControl="CHEQUERED";pushEvent("🏁 Bandeira quadriculada. Resultado provisório sujeito às penalidades.");const rows=raceRows(),saved=recordRaceResult(career,rows,{...sim.stats});if(saved.ok)career=saved.state;persist(saved.reason);sim.phase="podium";renderPodium(order())}
-  function renderPodium(result){cancelAnimationFrame(raf);root.innerHTML=`<section class="podium-screen"><div class="confetti-layer"></div><button class="broadcast-exit" data-live="exit">SAIR E SALVAR</button><p class="eyebrow">${circuit.flag} ${circuit.grandPrix.toUpperCase()}</p><h1>PÓDIO</h1><div class="podium-stage"><article class="podium-place second"><span>🥈</span><img src="assets/official/driver-${slug(result[1].name)}.webp" alt="${result[1].name}"><h2>${flagHtml(result[1].name)} ${result[1].name}</h2><b>${result[1].team.name}</b><i>2</i></article><article class="podium-place first"><span>🏆</span><img src="assets/official/driver-${slug(result[0].name)}.webp" alt="${result[0].name}"><h2>${flagHtml(result[0].name)} ${result[0].name}</h2><b>${result[0].team.name}</b><i>1</i></article><article class="podium-place third"><span>🥉</span><img src="assets/official/driver-${slug(result[2].name)}.webp" alt="${result[2].name}"><h2>${flagHtml(result[2].name)} ${result[2].name}</h2><b>${result[2].team.name}</b><i>3</i></article></div><div class="podium-actions"><button class="pit-primary" data-live="exit">VOLTAR AO PADDOCK</button></div></section>`;root.onclick=handleClick}
+  function startRaceLike(type) {
+    sim.phase = type;
+    sim.segment = type === "sprint" ? "SPRINT" : "RACE";
+    sim.duration = circuit.lapSeconds * sessionLaps();
+    sim.elapsed = 0;
+    sim.finished = sim.running = sim.checkered = sim.wetRace = false;
+    sim.eventIndex = sim.neutralRemaining = 0;
+    sim.nextEventAt = 240;
+    sim.raceControl = "GREEN";
+    sim.stats = { safetyCars: 0, virtualSafetyCars: 0, redFlags: 0, retirements: 0, penalties: 0 };
+    sim.weather.wet = sim.weather.rain = 0;
+    sim.weather.condition = "SECO";
+    accumulator = 0;
+    const grid = (type === "sprint" ? sim.sprintGrid : sim.grid) || order();
+    sim.drivers = grid.map((driver, index) => {
+      const compound = index < 10 ? "MACIO" : "MÉDIO";
+      const planned = type === "sprint" ? 0 : circuit.tyre > 82 ? 2 : 1;
+      const pitLap = Math.max(4, Math.round(sessionLaps() / (planned + 1)) + index % 5 - 2);
+      const car = {
+        ...driver, active: true, eliminated: false, position: index + 1, progress: -index * 8 / track.metres,
+        tyre: 100, compound, startCompound: compound, usedCompounds: [compound], laps: 0,
+        pitStops: 0, plannedStops: planned, pitHistory: [], pit: null, pitRemaining: 0, pitRequested: false,
+        pitCooldown: 0, lastPitLap: -20, totalPitTime: 0, lastPitService: null, inPit: false,
+        damage: 0, trackWarnings: 0, penalty: 0, status: "RUNNING", retired: false,
+        pitLap, targetCompound: compound === "MACIO" ? "MÉDIO" : "DURO",
+      };
+      clearCar(car, true);
+      return car;
+    });
+    pushEvent(type === "sprint" ? "Grid da Sprint pronto. Parada opcional." : "Grid pronto. Em corrida seca, complete uma parada e use dois compostos secos.");
+    render();
+  }
+
+  function requestPit(driver) {
+    if (sim.checkered || driver.inPit || driver.retired || driver.pitCooldown > 0 ||
+        Math.floor(driver.progress) >= sessionLaps() - 1) return;
+    driver.pitRequested = !driver.pitRequested;
+    pushEvent(driver.pitRequested
+      ? `${driver.name} recebeu a ordem. Entrada no fim da volta.`
+      : `Parada de ${driver.name} cancelada.`);
+  }
+
+  function startPit(driver) {
+    const lap = Math.floor(driver.progress);
+    if (!driver.controlled && sim.phase === "race" && sim.weather.wet < 18 &&
+        driver.pitStops === 0 && driver.targetCompound === driver.startCompound) {
+      driver.targetCompound = driver.startCompound === "MACIO" ? "MÉDIO" : "DURO";
+    }
+    const crew = career.team.staff.filter(item => ["Operações", "Corrida"].includes(item.department));
+    const rating = driver.controlled && crew.length ? crew.reduce((sum, person) => sum + person.rating, 0) / crew.length : 72;
+    const timing = calculatePitTiming({ pitLoss: circuit.pitLoss, teamId: driver.teamId, crew: rating,
+      seed: `${driver.id}:pit:${driver.pitStops}:${lap}` });
+    driver.inPit = true;
+    driver.pitRequested = false;
+    driver.pitStops++;
+    driver.lastPitLap = lap;
+    driver.lastPitService = timing.service;
+    driver.pit = { ...timing, elapsed: 0, compound: driver.targetCompound };
+    driver.pitRemaining = timing.total;
+    driver.timing.valid = false;
+    pushEvent(`${driver.name} entrou nos boxes. Perda projetada: ${timing.total.toFixed(2)}s.`);
+  }
+  function meetsDryRule(driver) {
+    const dryCompounds = new Set(driver.usedCompounds.filter(compound => ["MACIO", "MÉDIO", "DURO"].includes(compound)));
+    return driver.pitHistory.length > 0 && dryCompounds.size >= 2;
+  }
+  function raceRows() {
+    for (const driver of sim.drivers) {
+      if (sim.phase === "race" && !sim.wetRace && !meetsDryRule(driver) && !driver.retired) {
+        driver.penalty += 20;
+        sim.stats.penalties++;
+      }
+    }
+    const result = classifyFinish(sim.drivers);
+    return result.map((driver, index) => ({
+      driverId: driver.id, name: driver.name, teamId: driver.teamId, teamName: driver.team.name,
+      flag: COUNTRY_LABEL[nationality(driver.name)] || "🏁", position: index + 1,
+      compound: driver.compound, tyre: Math.round(driver.tyre), pitStops: driver.pitStops,
+      pitService: driver.lastPitService, totalPitTime: +driver.totalPitTime.toFixed(2),
+      penalty: driver.penalty, status: driver.retired ? "DNF" : "FINISHED",
+      reason: driver.retired ? driver.status : null, bestLap: driver.best,
+      laps: Math.floor(driver.progress), finishTime: driver.finishTime, gapLabel: gapText(driver, result[0]),
+      ruleCompliant: sim.phase === "sprint" || sim.wetRace || meetsDryRule(driver),
+    }));
+  }
+
+  function finishSprint() {
+    if (sim.finished) return;
+    sim.running = false;
+    sim.finished = true;
+    sim.raceControl = "CHEQUERED";
+    saveTelemetry();
+    delete career.technical.weekend.liveRace;
+    const saved = recordSprintResult(career, raceRows(), sim.stats);
+    if (saved.ok) career = saved.state;
+    persist(saved.reason);
+    showSummary("SPRINT CONCLUÍDA", order().slice(0, 10), "AVANÇAR PARA CLASSIFICAÇÃO");
+  }
+
+  function finishRace() {
+    sim.running = false;
+    sim.finished = true;
+    sim.raceControl = "CHEQUERED";
+    saveTelemetry();
+    delete career.technical.weekend.liveRace;
+    const saved = recordRaceResult(career, raceRows(), sim.stats);
+    if (saved.ok) career = saved.state;
+    persist(saved.reason);
+    sim.phase = "podium";
+    renderPodium(classifyFinish(sim.drivers).filter(driver => !driver.retired));
+  }
+  function renderPodium(result) {
+    cancelAnimationFrame(raf);
+    const medals = ["🏆", "🥈", "🥉"];
+    const places = ["first", "second", "third"];
+    const stage = [1, 0, 2].filter(index => result[index]).map(index => {
+      const driver = result[index];
+      return `<article class="podium-place ${places[index]}"><span>${medals[index]}</span>${portrait(driver)}<h2>${flagHtml(driver.name)} ${esc(driver.name)}</h2><b>${driver.team.name}</b><i>${index + 1}</i></article>`;
+    }).join("");
+    root.innerHTML = `<section class="podium-screen"><div class="confetti-layer"></div><button class="broadcast-exit" data-live="exit">SAIR E SALVAR</button><p class="eyebrow">${circuit.flag} ${esc(circuit.grandPrix.toUpperCase())}</p><h1>${stage ? "PÓDIO" : "SEM CLASSIFICADOS"}</h1><div class="podium-stage">${stage}</div><div class="podium-actions"><button class="pit-primary" data-live="exit">VOLTAR AO PADDOCK</button></div></section>`;
+    root.querySelector(".podium-actions button").focus();
+  }
+  function saveRaceCheckpoint() {
+    if (!isRaceSession() || sim.finished || sim.elapsed === 0) return;
+    const {
+      phase, elapsed, drivers, weather, stats, wetRace, raceControl, eventIndex,
+      nextEventAt, neutralRemaining, checkered, finishDeadline,
+    } = sim;
+    career.technical.weekend.liveRace = {
+      version: 1, circuitId: circuit.id, phase, elapsed, drivers, weather, stats, wetRace,
+      raceControl, eventIndex, nextEventAt, neutralRemaining, checkered, finishDeadline,
+    };
+  }
+
+  function restoreRaceCheckpoint(checkpoint) {
+    if (checkpoint?.version !== 1 || checkpoint.circuitId !== circuit.id ||
+        !["race", "sprint"].includes(checkpoint.phase) || ![checkpoint.elapsed, checkpoint.eventIndex,
+          checkpoint.nextEventAt, checkpoint.neutralRemaining].every(Number.isFinite) ||
+        !Object.hasOwn(CONTROL, checkpoint.raceControl) || checkpoint.elapsed <= 0 ||
+        !checkpoint.weather || !checkpoint.stats || !Array.isArray(checkpoint.drivers) ||
+        checkpoint.drivers.length !== sim.drivers.length ||
+        (checkpoint.phase === "sprint" && (!circuit.sprint || career.technical.weekend.sprintResult))) return false;
+
+    const lineup = new Map(sim.drivers.map(driver => [driver.id, driver]));
+    const restored = [];
+    const numeric = ["velocity", "speed", "tyre", "tyreTemp", "fuelKg", "ersMJ",
+      "engineTemp", "brakeTemp", "tyreAge", "rpm", "throttle", "brake", "gear", "electricalPowerKW",
+      "penalty", "damage", "pitStops", "pitRemaining", "pitCooldown", "pitLap", "totalPitTime"];
+    for (const saved of checkpoint.drivers) {
+      const driver = saved && lineup.get(saved.id);
+      const timing = saved?.timing;
+      if (!driver || !numeric.every(key => Number.isFinite(saved[key]) && (key === "electricalPowerKW" || saved[key] >= 0)) ||
+          !Number.isFinite(saved.progress) || saved.progress < -.1 || saved.progress > circuit.laps + 2 || !Object.hasOwn(COMPOUNDS, saved.compound) ||
+          !Object.hasOwn(COMPOUNDS, saved.targetCompound) || !timing || !Array.isArray(timing.passes) ||
+          !Array.isArray(timing.samples) || !Array.isArray(timing.sectors) || !Array.isArray(saved.pitHistory) ||
+          !Array.isArray(saved.usedCompounds) || (saved.inPit && (!saved.pit || !Object.hasOwn(COMPOUNDS, saved.pit.compound)))) return false;
+      restored.push({ ...saved, name: driver.name, team: driver.team, teamId: driver.teamId, overall: driver.overall, controlled: driver.controlled });
+      lineup.delete(saved.id);
+    }
+
+    const fields = ["phase", "elapsed", "wetRace", "raceControl", "eventIndex", "nextEventAt", "neutralRemaining", "checkered", "finishDeadline"];
+    Object.assign(sim, Object.fromEntries(fields.map(key => [key, checkpoint[key]])));
+    for (const key of ["air", "track", "rain", "wet"]) {
+      if (Number.isFinite(checkpoint.weather[key])) sim.weather[key] = checkpoint.weather[key];
+    }
+    for (const key of Object.keys(sim.stats)) {
+      if (Number.isFinite(checkpoint.stats[key])) sim.stats[key] = checkpoint.stats[key];
+    }
+    sim.drivers = restored;
+    sim.segment = sim.phase === "sprint" ? "SPRINT" : "RACE";
+    sim.duration = circuit.lapSeconds * sessionLaps();
+    pushEvent("Corrida retomada do ponto salvo. A simulação continua pausada.");
+    render();
+    return true;
+  }
+
   function persist(message){career.updatedAt=new Date().toISOString();callbacks.onSave?.(clone(career),message)}
-  function exitLive(){cancelAnimationFrame(raf);persist("Fim de semana salvo.");root.hidden=true;root.innerHTML="";callbacks.onExit?.(clone(career))}
-  function handleInput(e){const d=selected();if(e.target.dataset.setup){career.technical.setup[e.target.dataset.setup]=Number(e.target.value);e.target.previousElementSibling.querySelector("b").textContent=e.target.value;persist("Acerto atualizado durante a sessão.")}if(e.target.dataset.strategy){d[e.target.dataset.strategy]=e.target.type==="number"?Number(e.target.value):e.target.dataset.strategy==="plannedStops"?Number(e.target.value):e.target.value}}
-  function handleClick(e){const b=e.target.closest("[data-live]");if(!b)return;const action=b.dataset.live;if(action==="exit")exitLive();if(action==="speed"){sim.speed=Number(b.dataset.value);root.querySelectorAll('[data-live="speed"]').forEach(x=>x.classList.toggle("is-active",x===b))}if(action==="pause"){sim.running=!sim.running;b.textContent=sim.running?"PAUSAR":"CONTINUAR"}if(action==="select-driver"){sim.selectedId=b.dataset.id;root.querySelectorAll('[data-live="select-driver"]').forEach(x=>x.classList.toggle("is-active",x.dataset.id===sim.selectedId));const p=root.querySelector("#telemetry-panel");if(p)p.innerHTML=telemetryHtml()}if(action==="toggle-track"){const d=selected();d.active=!d.active;b.textContent=d.active?"RECOLHER AOS BOXES":"ENVIAR PARA A PISTA"}if(action==="next-session")nextSession();if(action==="pit")startPit(selected(),true)}
-  render();raf=requestAnimationFrame(tick);return{destroy(){cancelAnimationFrame(raf);root.hidden=true;root.innerHTML=""}};
+  function exitLive() {
+    cancelAnimationFrame(raf);
+    saveRaceCheckpoint();
+    persist("Fim de semana salvo.");
+    root.onclick = null;
+    root.oninput = null;
+    root.onchange = null;
+    root.hidden = true;
+    root.innerHTML = "";
+    callbacks.onExit?.(clone(career));
+  }
+  function handleInput(event) {
+    const driver = selected();
+    if (sim.finished || !driver.controlled || driver.retired) return;
+    const { setup, strategy } = event.target.dataset;
+    if (setup) {
+      career.technical.setup[setup] = Number(event.target.value);
+      event.target.previousElementSibling.querySelector("b").textContent = event.target.value;
+    }
+    if (strategy && event.target.value !== "" && event.target.validity.valid) {
+      driver[strategy] = ["pitLap", "plannedStops"].includes(strategy) ? Number(event.target.value) : event.target.value;
+    }
+  }
+
+  function handleClick(event) {
+    const button = event.target.closest("[data-live]");
+    if (!button) return;
+    const { live: action, id, value } = button.dataset;
+    if (action === "exit") return exitLive();
+    if (action === "mobile-tab") {
+      showMobileTab(value);
+      return;
+    }
+    if (action === "camera") {
+      sim.camera = sim.camera === "driver" ? "track" : "driver";
+      button.setAttribute("aria-pressed", String(sim.camera === "driver"));
+      button.textContent = sim.camera === "driver" ? "Mapa completo" : "Seguir piloto";
+      paint(true);
+      return;
+    }
+    if (action === "speed") {
+      sim.speed = Number(value);
+      root.querySelectorAll('[data-live="speed"]').forEach(item => {
+        item.classList.toggle("is-active", item === button);
+        item.setAttribute("aria-pressed", String(item === button));
+      });
+    }
+    if (action === "pause" && !sim.finished) {
+      sim.running = !sim.running;
+      button.textContent = sim.running ? "Pausar" : "Continuar";
+      if (sim.running) {
+        sim.lastFrame = performance.now();
+        raf = requestAnimationFrame(tick);
+      } else {
+        cancelAnimationFrame(raf);
+      }
+    }
+    if (action === "select-driver") {
+      sim.selectedId = id;
+      root.querySelectorAll('[data-live="select-driver"]').forEach(item => item.classList.toggle("is-active", item.dataset.id === id));
+      paint(true);
+    }
+    if (action === "next-session" && sim.finished) return nextSession();
+    const driver = selected();
+    if (!driver.controlled || sim.finished || driver.eliminated || driver.retired) return;
+    if (action === "toggle-track") {
+      driver.active = !driver.active;
+      driver.speed = driver.velocity = 0;
+      driver.timing.valid = false;
+      if (driver.active) {
+        driver.progress = Math.ceil(driver.progress);
+        Object.assign(driver.timing, { start: sim.elapsed, splitAt: sim.elapsed, sectors: [], samples: [], peak: 0 });
+      }
+      paint(true);
+      root.querySelector('[data-live="toggle-track"]').focus();
+    }
+    if (action === "pit") {
+      requestPit(driver);
+      paint();
+    }
+  }
+
+  const weekend = career.technical.weekend;
+  const savedGrid = weekend.qualifying;
+  const grid = Array.isArray(savedGrid) && savedGrid.length === sim.drivers.length
+    ? savedGrid.map(entry => sim.drivers.find(driver => driver.id === entry.driverId))
+    : [];
+  const practiceDone = Math.max(0, ...weekend.practiceRuns.map(run => Number(run.session?.match(/^TL([1-3])$/)?.[1]) || 0));
+  resetDrivers();
+  if (!restoreRaceCheckpoint(weekend.liveRace)) {
+    render();
+    if (grid.length && grid.every(Boolean) && new Set(grid).size === sim.drivers.length) {
+      sim.grid = grid;
+      startRaceLike("race");
+    } else if (weekend.sprintResult) {
+      sim.phase = "sprint";
+      nextSession();
+    } else if (practiceDone) {
+      sim.practice = practiceDone;
+      nextSession();
+    }
+  }
+  return {
+    destroy() {
+      cancelAnimationFrame(raf);
+      root.onclick = null;
+      root.oninput = null;
+      root.onchange = null;
+      root.hidden = true;
+      root.innerHTML = "";
+    },
+  };
 }

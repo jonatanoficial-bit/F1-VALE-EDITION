@@ -91,6 +91,9 @@ export function startDevelopment(state, areaId) {
   const next = deepCopy(state), area = DEVELOPMENT_AREAS.find(item => item.id === areaId);
   if (!area) return { ok: false, reason: "Área de desenvolvimento inválida.", state };
   if (next.technical.projects.length >= next.technical.factoryCapacity) return { ok: false, reason: "A fábrica já está operando em capacidade máxima.", state };
+  if (next.costCap.spent + next.costCap.committed + area.baseCost > next.costCap.limit) {
+    return { ok: false, reason: "O projeto ultrapassaria o orçamento disponível no teto de custos.", state };
+  }
   if (next.cash < area.baseCost) return { ok: false, reason: "Caixa insuficiente para iniciar o projeto.", state };
   if (next.technical.projects.some(project => project.areaId === areaId)) return { ok: false, reason: "Já existe um projeto ativo nessa área.", state };
   next.cash -= area.baseCost;
@@ -103,12 +106,16 @@ export function startDevelopment(state, areaId) {
 
 export function updateSetup(state, setup) {
   const next = deepCopy(state);
-  for (const key of Object.keys(next.technical.setup)) next.technical.setup[key] = clamp(Number(setup[key]));
+  const settings = Object.keys(next.technical.setup).map(key => [key, Number(setup[key])]);
+  if (settings.some(([, value]) => !Number.isFinite(value))) {
+    return { ok: false, reason: "Valores de acerto inválidos.", state };
+  }
+  next.technical.setup = Object.fromEntries(settings.map(([key, value]) => [key, clamp(value)]));
   next.history.push({ week: next.week, type: "setup", text: "Acerto dos dois carros atualizado para o próximo treino." });
   return { ok: true, reason: "Acerto salvo.", state: finalize(next) };
 }
 
-function setupScore(technical, circuit) {
+export function setupScore(technical, circuit) {
   const targetWing = circuit.aero > 75 ? 70 : circuit.power > 75 ? 38 : 54;
   const targetSuspension = circuit.tyre > 70 ? 62 : 48;
   return clamp(100 - Math.abs(technical.setup.frontWing - targetWing) * .7 - Math.abs(technical.setup.rearWing - targetWing) * .55 - Math.abs(technical.setup.suspension - targetSuspension) * .55 - Math.abs(technical.setup.brakeBalance - 55) * .4);
@@ -144,7 +151,13 @@ export function runQualifying(state) {
   return { ok: true, reason: "Classificação concluída e grid salvo.", state: finalize(next) };
 }
 
+export function raceTarget(state) {
+  return Math.max(3, Math.round(12 - (state.team.overall - 60) / 4));
+}
+
 export function nextGrandPrix(state) {
+  if (state.seasonSummary?.completed) return { ok: false, reason: "A temporada já foi encerrada.", state };
+  if (!state.technical.weekend.raceResult) return { ok: false, reason: "Conclua a corrida desta etapa primeiro.", state };
   const next = deepCopy(state), current = next.technical.weekend.round;
   if(current>=CIRCUITS_2026.length-1){
     const drivers=Object.values(next.championship.drivers).sort((a,b)=>b.points-a.points||b.wins-a.wins),constructors=Object.values(next.championship.constructors).sort((a,b)=>b.points-a.points||b.wins-a.wins);
@@ -152,17 +165,13 @@ export function nextGrandPrix(state) {
     next.technical.weekend.phase="season-completed";next.calendar.raceDue=false;next.history.push({week:next.week,type:"season",text:`Temporada ${next.season} concluída: ${drivers[0]?.name||"—"} campeão e ${constructors[0]?.name||"—"} campeã de construtores.`});
     return {ok:true,reason:`Temporada ${next.season} concluída.`,state:finalize(next),seasonComplete:true};
   }
+  const report = next.technical.weekend.telemetryReport;
+  if (report && Object.keys(report).length) next.technical.lastTelemetry = { circuit: next.technical.weekend.circuit.name, report };
   next.technical.weekend = { round: current + 1, phase: "factory", circuit: CIRCUITS_2026[current + 1], practiceRuns: [], telemetry: null, qualifying: null, sprintResult:null, raceResult:null };
   next.calendar ||= {day:1,nextRaceDay:5,raceDue:false,label:"Segunda-feira"};
   next.calendar.nextRaceDay = Math.max(next.calendar.day + 5, next.calendar.nextRaceDay + 7);
   next.calendar.raceDue = false;
   return { ok: true, reason: `Logística preparada para ${next.technical.weekend.circuit.name}.`, state: finalize(next) };
-}
-
-export function selectCircuit(state, round) {
-  const next = deepCopy(state), index = clamp(Math.round(Number(round) || 0), 0, CIRCUITS_2026.length - 1);
-  next.technical.weekend = { round: index, phase: "factory", circuit: CIRCUITS_2026[index], practiceRuns: [], telemetry: null, qualifying: null, sprintResult: null, raceResult: null };
-  return { ok: true, reason: `${CIRCUITS_2026[index].flag} ${CIRCUITS_2026[index].grandPrix} selecionado.`, state: finalize(next) };
 }
 
 const RACE_POINTS=[25,18,15,12,10,8,6,4,2,1],SPRINT_POINTS=[8,7,6,5,4,3,2,1];
@@ -177,22 +186,22 @@ function scoreResults(next,results,points,sprint=false){
   results.forEach((row,index)=>{const pts=row.status==="DNF"?0:(points[index]||0),driver=next.championship.drivers[row.driverId]||={driverId:row.driverId,name:row.name,teamId:row.teamId,points:0,wins:0,sprintWins:0},team=next.championship.constructors[row.teamId]||={teamId:row.teamId,name:TEAMS[row.teamId]?.name||row.teamName||row.teamId,points:0,wins:0,sprintWins:0};driver.points+=pts;team.points+=pts;row.points=pts;if(index===0&&row.status!=="DNF"){if(sprint){driver.sprintWins=(driver.sprintWins||0)+1;team.sprintWins=(team.sprintWins||0)+1}else{driver.wins++;team.wins++}}});
 }
 export function recordSprintResult(state,rawResults,meta={}){
-  const next=deepCopy(state),weekend=next.technical.weekend;if(weekend.sprintResult)return{ok:false,reason:"A Sprint desta etapa já foi registrada.",state};
+  const next=deepCopy(state),weekend=next.technical.weekend;if(!weekend.circuit.sprint||weekend.sprintResult||weekend.raceResult)return{ok:false,reason:"A Sprint desta etapa já foi registrada.",state};
   const results=deepCopy(rawResults);scoreResults(next,results,SPRINT_POINTS,true);weekend.sprintResult=results;next.simulation||={};next.simulation.completedSprints=(next.simulation.completedSprints||0)+1;
   next.history.push({week:next.week,type:"sprint",text:`${results[0]?.name||"—"} venceu a Sprint de ${weekend.circuit.grandPrix}.`});
   next.inbox.unshift({id:`sprint-${weekend.round}-${next.week}`,week:next.week,day:next.calendar?.day,senderId:"camila",sector:"Direção esportiva",title:"Resultado da Sprint",text:`${results[0]?.name||"—"} venceu. ${results.filter(r=>next.team.drivers.some(d=>d.id===r.driverId)).map(r=>`${r.name} P${r.position}`).join(" e ")}.`,read:false});
   return{ok:true,reason:"Resultado da Sprint registrado.",state:finalize(next)};
 }
 export function recordRaceResult(state,rawResults,meta={}){
-  const next=deepCopy(state),weekend=next.technical.weekend;if(weekend.raceResult)return{ok:false,reason:"A corrida desta etapa já foi registrada.",state};
-  const results=deepCopy(rawResults);scoreResults(next,results,RACE_POINTS,false);weekend.raceResult=results;weekend.phase="completed";next.calendar.raceDue=false;next.simulation||={};next.simulation.completedRaces=(next.simulation.completedRaces||0)+1;
+  const next=deepCopy(state),weekend=next.technical.weekend;if(weekend.raceResult||next.championship.rounds.some(round=>round.circuitId===weekend.circuit.id||round.round===weekend.round+1))return{ok:false,reason:"A corrida desta etapa já foi registrada.",state};
+  const results=deepCopy(rawResults),winner=rawResults.find(row=>row.status!=="DNF");scoreResults(next,results,RACE_POINTS,false);weekend.raceResult=results;weekend.phase="completed";next.calendar.raceDue=false;next.simulation||={};next.simulation.completedRaces=(next.simulation.completedRaces||0)+1;
   for(const key of ["safetyCars","virtualSafetyCars","redFlags","retirements","penalties"])next.simulation[key]=(next.simulation[key]||0)+(Number(meta[key])||0);
-  next.championship.rounds.push({round:weekend.round+1,circuitId:weekend.circuit.id,grandPrix:weekend.circuit.grandPrix,winner:results[0]?.name||"—",sprintWinner:weekend.sprintResult?.[0]?.name||null});
-  next.trophies.unshift({id:`trophy-${weekend.circuit.id}-${Date.now()}`,round:weekend.round+1,circuitId:weekend.circuit.id,grandPrix:weekend.circuit.grandPrix,country:weekend.circuit.country,flag:weekend.circuit.flag,winner:results[0]?.name||"—",podium:results.slice(0,3).map(r=>({name:r.name,team:r.teamName||TEAMS[r.teamId]?.name||r.teamId,flag:r.flag||"🏁"}))});
-  const teamResult=results.filter(r=>next.team.drivers.some(d=>d.id===r.driverId)),target=Math.max(3,Math.round(12-(next.team.overall-60)/4)),met=teamResult.some(r=>r.position<=target&&r.status!=="DNF");next.boardConfidence=clamp(next.boardConfidence+(met?3:-5));next.manager.reputation=clamp(next.manager.reputation+(met?2:-1));
+  next.championship.rounds.push({round:weekend.round+1,circuitId:weekend.circuit.id,grandPrix:weekend.circuit.grandPrix,winner:winner?.name||"—",sprintWinner:weekend.sprintResult?.[0]?.name||null});
+  if (winner) next.trophies.unshift({id:`trophy-${weekend.circuit.id}-${Date.now()}`,round:weekend.round+1,circuitId:weekend.circuit.id,grandPrix:weekend.circuit.grandPrix,country:weekend.circuit.country,flag:weekend.circuit.flag,winner:winner.name,podium:results.filter(row=>row.status!=="DNF").slice(0,3).map(r=>({name:r.name,team:r.teamName||TEAMS[r.teamId]?.name||r.teamId,flag:r.flag||"🏁"}))});
+  const teamResult=results.filter(r=>r.teamId===next.team.id.replace("team-2026-","")),target=raceTarget(next),met=teamResult.some(r=>r.position<=target&&r.status!=="DNF");next.boardConfidence=clamp(next.boardConfidence+(met?3:-5));next.manager.reputation=clamp(next.manager.reputation+(met?2:-1));
   next.inbox.unshift({id:`race-report-${weekend.circuit.id}-${next.week}`,week:next.week,day:next.calendar?.day,senderId:"camila",sector:"Direção esportiva",title:`Relatório: ${weekend.circuit.grandPrix}`,text:`Meta P${target}: ${met?"cumprida":"não cumprida"}. ${teamResult.map(r=>`${r.name} ${r.status==="DNF"?"DNF":`P${r.position}`}`).join(" e ")}. Conselho: ${next.boardConfidence}%.`,read:false});
-  next.history.push({week:next.week,type:"race",text:`${results[0]?.name||"—"} venceu ${weekend.circuit.grandPrix}; ${next.team.name}: ${teamResult.map(r=>r.status==="DNF"?`${r.name} DNF`:`${r.name} P${r.position}`).join(" e ")}.`});
-  return{ok:true,reason:`Corrida concluída: ${results[0]?.name||"—"} venceu.`,state:finalize(next)};
+  next.history.push({week:next.week,type:"race",text:`${winner ? `${winner.name} venceu` : "Sem classificados em"} ${weekend.circuit.grandPrix}; ${next.team.name}: ${teamResult.map(r=>r.status==="DNF"?`${r.name} DNF`:`${r.name} P${r.position}`).join(" e ")}.`});
+  return{ok:true,reason:winner ? `Corrida concluída: ${winner.name} venceu.` : "Corrida concluída sem classificados.",state:finalize(next)};
 }
 
 export function payroll(state) {
@@ -205,6 +214,16 @@ export function staffAverage(state) {
 
 export function sponsorAnnual(state) {
   return state.sponsorContracts.reduce((sum, contract) => sum + contract.annualValue, 0);
+}
+
+function sponsorInstallment(contract, week) {
+  if (week <= contract.signedWeek || week > 52) return 0;
+  const remaining = Math.max(0, contract.annualValue - contract.paymentsReceived);
+  return Math.round(remaining / (53 - week));
+}
+
+export function nextSponsorIncome(state) {
+  return state.sponsorContracts.reduce((sum, contract) => sum + sponsorInstallment(contract, state.week + 1), 0);
 }
 
 export function budgetUsedPercent(state) {
@@ -253,7 +272,7 @@ export function signDriver(state, candidateId, offer) {
   const seat = Number(offer.seat);
   const salary = Number(offer.salary);
   const years = Number(offer.years);
-  if (!candidate || ![0, 1].includes(seat) || salary <= 0 || years < 1 || years > 4) return { ok: false, reason: "Oferta de piloto inválida.", state };
+  if (!candidate || ![0, 1].includes(seat) || !Number.isFinite(salary) || salary <= 0 || !Number.isInteger(years) || years < 1 || years > 4) return { ok: false, reason: "Oferta de piloto inválida.", state };
   const current = next.team.drivers[seat];
   const buyout = Math.round(current.salary * 0.45);
   const signingBonus = Math.round(salary * 0.15);
@@ -264,7 +283,7 @@ export function signDriver(state, candidateId, offer) {
   if (score < threshold) return { ok: false, reason: `${candidate.name} recusou o projeto.`, state: finalize(next) };
   next.cash -= buyout + signingBonus;
   next.financialLog.push({ week: next.week, category: `Troca de piloto: ${candidate.name}`, amount: -(buyout + signingBonus), includedInCap: false });
-  next.driverMarket.push({ ...current, interest: 62, official: true, assetId: current.assetId });
+  next.driverMarket.push({ ...current, interest: 62, official: DRIVERS_2026.some(driver => driver.id === current.id) });
   next.team.drivers[seat] = { ...candidate, role: `Piloto ${seat + 1}`, salary, years, morale: 68, pace: candidate.rating, feedback: Math.max(60, candidate.rating - 4), consistency: Math.max(60, candidate.rating - 3), marketing: 72 };
   next.driverMarket = next.driverMarket.filter(item => item.id !== candidateId);
   next.boardConfidence = clamp(next.boardConfidence + (candidate.rating >= current.rating ? 2 : -1));
@@ -299,6 +318,11 @@ export function signSponsor(state, sponsorId, offer) {
   const annualValue = Number(offer.annualValue);
   const years = Number(offer.years);
   const activation = Number(offer.activation);
+  if (!Number.isSafeInteger(annualValue) || annualValue < 1_000_000 ||
+      !Number.isInteger(years) || years < 1 || years > 3 ||
+      !Number.isFinite(activation) || activation < 0 || activation > 100) {
+    return { ok: false, reason: "Valor, duração ou ativação do patrocínio inválidos.", state };
+  }
   const commercial = next.team.staff.find(item => item.department === "Comercial")?.rating || 55;
   const valueScore = clamp((sponsor.annualValue / annualValue) * 38, 0, 60);
   const packageScore = activation * 0.18 + commercial * 0.22 + next.brand * 0.16 + next.manager.attributes.negotiation * 0.16 + years * 3;
@@ -309,7 +333,7 @@ export function signSponsor(state, sponsorId, offer) {
   }
   const upfront = Math.round(sponsor.upfront * (annualValue / sponsor.annualValue));
   next.cash += upfront;
-  next.sponsorContracts.push({ ...sponsor, annualValue, years, activation, signedWeek: next.week, paymentsReceived: upfront });
+  next.sponsorContracts.push({ ...sponsor, annualValue, years, activation, signedWeek: next.week, paymentsReceived: upfront, installmentSchedule: 1 });
   next.sponsorPipeline = next.sponsorPipeline.filter(item => item.id !== sponsorId);
   next.financialLog.push({ week: next.week, category: `Assinatura: ${sponsor.name}`, amount: upfront, includedInCap: false });
   next.brand = clamp(next.brand + 2);
@@ -333,6 +357,11 @@ export function launchCampaign(state, investment) {
   const next = deepCopy(state);
   const amount = Number(investment);
   if (amount < 100_000 || next.cash < amount) return { ok: false, reason: "Investimento inválido ou caixa insuficiente.", state };
+  if (!Number.isSafeInteger(annualValue) || annualValue < 1_000_000 ||
+      !Number.isInteger(years) || years < 1 || years > 3 ||
+      !Number.isFinite(activation) || activation < 0 || activation > 100) {
+    return { ok: false, reason: "Valor, duração ou ativação do patrocínio inválidos.", state };
+  }
   const commercial = next.team.staff.find(item => item.department === "Comercial")?.rating || 50;
   const gain = Math.max(1, Math.round(Math.log10(amount / 75_000) * (commercial / 28)));
   next.cash -= amount;
@@ -345,7 +374,11 @@ export function launchCampaign(state, investment) {
 function processWeek(next) {
   const weeklyPayroll = Math.round(payroll(next) / 52);
   const operating = Math.round(Object.values(next.budgets).reduce((sum, value) => sum + value, 0) / 52);
-  const sponsorIncome = next.sponsorContracts.reduce((sum, contract) => sum + Math.round((contract.annualValue - contract.paymentsReceived) / Math.max(1, 52 - next.week)), 0);
+  const sponsorIncome = next.sponsorContracts.reduce((sum, contract) => {
+    const installment = sponsorInstallment(contract, next.week);
+    contract.paymentsReceived += installment;
+    return sum + installment;
+  }, 0);
   next.cash += sponsorIncome - weeklyPayroll - operating;
   next.costCap.spent += operating;
   next.costCap.committed = Math.max(0, next.costCap.committed - operating);
@@ -402,9 +435,11 @@ function generateCareerOffers(next){
 }
 
 export function advanceDay(state) {
+  if (state.seasonSummary?.completed) return { ok: false, reason: "A temporada já foi encerrada.", state };
   const next=deepCopy(state);
   if(next.status!=="employed")return {ok:false,reason:"Assine uma proposta para continuar.",state};
   next.calendar||={day:Math.max(1,(next.week-1)*7+1),nextRaceDay:Math.max(5,(next.week-1)*7+5),raceDue:false,label:"Segunda-feira"};
+  if (next.technical.weekend.raceResult) return nextGrandPrix(state);
   if(next.calendar.raceDue&&!next.technical.weekend.raceResult)return {ok:true,reason:`O ${next.technical.weekend.circuit.grandPrix} está pronto. Entre no fim de semana.`,state:finalize(next),launchWeekend:true};
   next.calendar.day+=1;
   next.week=Math.floor((next.calendar.day-1)/7)+1;
@@ -417,6 +452,7 @@ export function advanceDay(state) {
 }
 
 export function advanceWeek(state) {
+  if (state.seasonSummary?.completed) return { ok: false, reason: "A temporada já foi encerrada.", state };
   const next=deepCopy(state);
   if(next.status!=="employed")return {ok:false,reason:"Assine uma proposta para continuar.",state};
   next.week+=1;processWeek(next);
@@ -434,6 +470,8 @@ export function acceptCareerOffer(state, teamKey) {
   const team = TEAMS[teamKey];
   if (!team || !next.careerOffers.some(offer => offer.teamKey === teamKey)) return { ok: false, reason: "Proposta indisponível.", state };
   const currentWeekend=deepCopy(next.technical.weekend),car=createTechnicalState(team).car;
+  const newDriverIds = new Set(team.drivers.map(driver => driver.id));
+  next.driverMarket = next.driverMarket.filter(driver => !newDriverIds.has(driver.id));
   next.team = deepCopy(team); next.cash = team.cash; next.boardConfidence = team.boardConfidence; next.status = "employed"; next.careerOffers = [];next.technical.car=car;next.technical.weekend=currentWeekend;next.contract={warnings:0,objectiveScore:team.boardConfidence,reviewWeek:next.week+13};
   next.inbox.unshift({id:`new-team-${teamKey}-${next.week}`,week:next.week,day:next.calendar?.day,senderId:"vale",sector:"Tutorial",title:`Novo desafio: ${team.name}`,text:`Contrato assinado. O carro, pilotos e funcionários agora refletem a estrutura da ${team.name}; o campeonato e o calendário foram preservados.`,read:false});
   next.history.push({ week: next.week, type: "career", text: `${next.manager.name} assumiu ${team.name}.` });
@@ -446,10 +484,56 @@ export function finalize(state) {
   return state;
 }
 
+const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const isName = value => typeof value === "string" && value.trim().length > 0;
+const isNumber = value => typeof value === "number" && Number.isFinite(value);
+
+function validateCareer(candidate) {
+  const invalid = () => { throw new Error("Save de carreira inválido ou incompleto."); };
+  if (!isRecord(candidate) || !isRecord(candidate.team) || !isRecord(candidate.manager)) invalid();
+  const { team, manager } = candidate;
+  if (!Object.values(TEAMS).some(item => item.id === team.id) ||
+      !isName(manager.name) || !isName(candidate.saveId) ||
+      !["employed", "unemployed"].includes(candidate.status) ||
+      !Number.isSafeInteger(candidate.week) || candidate.week < 1 ||
+      ![candidate.cash, candidate.brand, candidate.boardConfidence].every(isNumber) ||
+      ![candidate.budgets, candidate.costCap, candidate.departmentProgress, manager.attributes, team.board].every(isRecord)) invalid();
+
+  const people = person => isRecord(person) && isName(person.id) && isName(person.name) &&
+    isNumber(person.rating) && isNumber(person.salary);
+  if (!isName(team.name) || !isNumber(team.overall) ||
+      ![candidate.costCap.limit, candidate.costCap.spent, candidate.costCap.committed].every(isNumber) ||
+      !Object.values(candidate.budgets).every(isNumber)) invalid();
+  if (!Array.isArray(team.drivers) || team.drivers.length !== 2 || !team.drivers.every(people) ||
+      new Set(team.drivers.map(driver => driver.id)).size !== 2 ||
+      !Array.isArray(team.staff) || !team.staff.every(people) ||
+      !Array.isArray(team.targets) || !team.targets.every(isRecord)) invalid();
+
+  for (const key of ["inbox", "history", "financialLog", "sponsorContracts", "staffMarket", "sponsorPipeline"]) {
+    if (!Array.isArray(candidate[key]) || !candidate[key].every(isRecord)) invalid();
+  }
+  for (const key of ["trophies", "driverMarket", "careerOffers"]) {
+    if (candidate[key] != null && (!Array.isArray(candidate[key]) || !candidate[key].every(isRecord))) invalid();
+  }
+  for (const key of ["technical", "calendar", "championship", "preferences", "contract", "simulation"]) {
+    if (candidate[key] != null && !isRecord(candidate[key])) invalid();
+  }
+  if (candidate.technical?.weekend != null && !isRecord(candidate.technical.weekend)) invalid();
+  if (candidate.calendar && (!Number.isSafeInteger(candidate.calendar.day) || candidate.calendar.day < 1 ||
+      !Number.isSafeInteger(candidate.calendar.nextRaceDay) || typeof candidate.calendar.raceDue !== "boolean")) invalid();
+  if (candidate.championship && (!isRecord(candidate.championship.drivers) ||
+      !Object.values(candidate.championship.drivers).every(isRecord) ||
+      !isRecord(candidate.championship.constructors) ||
+      !Object.values(candidate.championship.constructors).every(isRecord) ||
+      !Array.isArray(candidate.championship.rounds) || !candidate.championship.rounds.every(isRecord))) invalid();
+}
+
 export function migrateSave(candidate) {
-  if (!candidate || typeof candidate !== "object") throw new Error("Save inválido.");
-  if (!candidate.schemaVersion) candidate.schemaVersion = 1;
+  if (!isRecord(candidate)) throw new Error("Save inválido.");
+  candidate.schemaVersion ??= 1;
+  if (!Number.isInteger(candidate.schemaVersion) || candidate.schemaVersion < 1) throw new Error("Versão do save inválida.");
   if (candidate.schemaVersion > SCHEMA_VERSION) throw new Error("Save criado por versão mais nova.");
+  validateCareer(candidate);
   if (!candidate.technical) candidate.technical = createTechnicalState(candidate.team || TEAMS.mercedes);
   candidate.technical.car ||= { aero: 70, chassis: 70, power: 70, reliability: 72 };
   candidate.technical.projects ||= [];
@@ -461,9 +545,28 @@ export function migrateSave(candidate) {
   const currentCircuit = CIRCUITS_2026.find(item => item.id === candidate.technical.weekend.circuit?.id) || CIRCUITS_2026[candidate.technical.weekend.round || 0] || CIRCUITS_2026[0];
   candidate.technical.weekend.circuit = currentCircuit;
   candidate.technical.weekend.round = CIRCUITS_2026.findIndex(item => item.id === currentCircuit.id);
+  const weekend = candidate.technical.weekend;
+  weekend.practiceRuns ??= [];
+  if (!Array.isArray(weekend.practiceRuns) ||
+      !weekend.practiceRuns.every(run => isRecord(run) && typeof run.session === "string") ||
+      !["car", "setup"].every(key => isRecord(candidate.technical[key]) && Object.values(candidate.technical[key]).every(isNumber)) ||
+      !["projects", "completedProjects"].every(key => Array.isArray(candidate.technical[key]) && candidate.technical[key].every(isRecord)) ||
+      !["qualifying", "raceResult", "sprintResult"].every(key => weekend[key] == null ||
+        (Array.isArray(weekend[key]) && weekend[key].every(isRecord)))) {
+    throw new Error("O save contém dados inválidos de engenharia ou pista.");
+  }
   candidate.trophies ||= [];
+  candidate.driverMarket ||= [];
   candidate.calendar ||= { day: Math.max(1,(candidate.week-1)*7+1), nextRaceDay: Math.max(5,(candidate.week-1)*7+5), raceDue: candidate.technical.weekend.phase==="race-weekend", label: "Segunda-feira" };
   candidate.championship ||= { drivers: Object.fromEntries(DRIVERS_2026.filter(d=>d.teamId).map(d=>[d.id,{driverId:d.id,name:d.name,teamId:d.teamId,points:0,wins:0}])), constructors: Object.fromEntries(Object.keys(TEAMS).map(k=>[k,{teamId:k,name:TEAMS[k].name,points:0,wins:0}])), rounds: [] };
+  if (!weekend.raceResult && candidate.championship.rounds.some(round => round.circuitId === currentCircuit.id)) {
+    weekend.raceResult = [];
+    weekend.phase = "completed";
+    candidate.calendar.raceDue = false;
+  }
+  if (!weekend.raceResult && (weekend.practiceRuns.length || weekend.qualifying || weekend.sprintResult)) {
+    candidate.calendar.raceDue = true;
+  }
   candidate.preferences ||= {fontScale:100,highContrast:false,reducedMotion:false};
   candidate.tutorial ||= {active:false,step:0,completed:true};
   candidate.contract ||= {warnings:0,objectiveScore:candidate.boardConfidence,reviewWeek:candidate.week+13};
@@ -473,9 +576,29 @@ export function migrateSave(candidate) {
   candidate.technical.weekend.sprintResult ||= null;
   for(const message of candidate.inbox||[]){message.senderId||="vale";message.sector||="Equipe";message.day??=candidate.calendar.day;}
   if (!candidate.sponsorPipeline?.length || candidate.sponsorPipeline.some(item => /^spn-0/.test(item.id))) candidate.sponsorPipeline = deepCopy(SPONSORS);
+  for (const contract of candidate.sponsorContracts) {
+    if (!isNumber(contract.annualValue) || !isNumber(contract.paymentsReceived) ||
+        !Number.isSafeInteger(contract.signedWeek) || contract.signedWeek < 1) {
+      throw new Error("O save contém um patrocínio inválido.");
+    }
+    if (contract.installmentSchedule === 1) continue;
+    // A versão antiga gravava a entrada, mas não atualizava o campo ao pagar cada semana.
+    const oldBalance = Math.max(0, contract.annualValue - contract.paymentsReceived);
+    let historicalPayments = 0;
+    for (let week = contract.signedWeek + 1; week <= Math.min(candidate.week, 52); week++) {
+      historicalPayments += Math.round(oldBalance / Math.max(1, 52 - week));
+    }
+    historicalPayments += Math.max(0, candidate.week - Math.max(52, contract.signedWeek)) * oldBalance;
+    contract.paymentsReceived = Math.min(contract.annualValue, contract.paymentsReceived + historicalPayments);
+    contract.installmentSchedule = 1;
+  }
   candidate.team.wikiTitle ||= Object.values(TEAMS).find(team => team.id === candidate.team.id)?.wikiTitle;
   for (const driver of candidate.team.drivers || []) driver.wikiTitle ||= driver.name.replaceAll(" ", "_");
   for (const driver of candidate.driverMarket || []) if (driver.official) driver.wikiTitle ||= driver.name.replaceAll(" ", "_");
   candidate.schemaVersion = SCHEMA_VERSION;
-  return finalize(candidate);
+  if (!Number.isFinite(Date.parse(candidate.updatedAt))) {
+    candidate.updatedAt = Number.isFinite(Date.parse(candidate.createdAt)) ? candidate.createdAt : new Date().toISOString();
+  }
+  candidate.gameVersion = GAME_VERSION;
+  return candidate;
 }
