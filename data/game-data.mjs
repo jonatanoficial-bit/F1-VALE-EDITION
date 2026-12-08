@@ -1,4 +1,4 @@
-export const GAME_VERSION = "4.1.0";
+export const GAME_VERSION = "4.3.0";
 export const SCHEMA_VERSION = 5;
 export const RULESET = {
   id: "f1vge-rules-2026-v4.1",
