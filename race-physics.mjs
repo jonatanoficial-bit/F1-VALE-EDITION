@@ -1,4 +1,6 @@
-// Distâncias nominais do projeto e perfis sintéticos. O mapa 2D tem geometria esquemática.
+import { F1_GEAR_REFERENCE, F1_TRACKS } from "./data/f1-calibration-2026.mjs";
+
+// Perfis legados para circuitos sem referência compatível.
 const TRACK_KM = {
   australia: 5.278, china: 5.451, japan: 5.807, miami: 5.412, canada: 4.361,
   monaco: 3.337, barcelona: 4.657, austria: 4.318, "great-britain": 5.891,
@@ -20,23 +22,41 @@ export const COMPOUNDS = {
   CHUVA: { wear: .86, grip: .775, water: 80, window: 72, cold: 58 },
 };
 export const ERS_CAPACITY = 4;
-const GEAR_LIMITS = [92, 125, 158, 192, 228, 268, 309, 359];
+const GEAR_LIMITS = F1_GEAR_REFERENCE.upshiftKmh;
+const DEFAULT_GATES = [1 / 3, 2 / 3, 1];
 const limit = (value, low, high) => Math.min(high, Math.max(low, value));
 const fraction = value => value - Math.floor(value);
 const rounded = (value, places = 1) => Number(value.toFixed(places));
 
-export function buildTrackModel(circuit) {
+export function buildTrackModel(circuit, reference = F1_TRACKS[circuit.id]) {
+  const metres = reference?.metres ?? (TRACK_KM[circuit.id] || 5) * 1000;
+  const fuelPerLap = metres / 1000 * (.275 + circuit.power * .00037);
+  if (reference) {
+    const { profile, gates, gain } = reference;
+    const averageSpeed = metres / reference.fit.time * 3.6;
+    const sections = profile.map((speed, index) => {
+      const progress = index / profile.length;
+      const sector = progress < gates[0] ? 0 : progress < gates[1] ? 1 : 2;
+      return {
+        target: speed / 3.6 * gain[sector],
+        pedal: reference.pedal[index] / 100,
+        straight: speed > averageSpeed * 1.10,
+        load: speed < averageSpeed * .82 ? 1.24 : .89,
+      };
+    });
+    return { metres, sectionMetres: metres / sections.length, fuelPerLap,
+      sectors: [...gates, 1], sections, reference };
+  }
   const profile = PROFILES[circuit.aero > 84 && circuit.power < 70 ? "technical" : circuit.power > 84 ? "power" : "balanced"];
-  const metres = (TRACK_KM[circuit.id] || 5) * 1000;
   const averageMetresPerSecond = metres / circuit.lapSeconds;
   const harmonic = profile.reduce((sum, factor) => sum + 1 / factor, 0) / profile.length;
-  const sections = profile.map((factor, index) => ({
+  const sections = profile.map(factor => ({
     target: limit(averageMetresPerSecond * harmonic * factor, 20, 96),
     straight: factor >= 1.2,
-    braking: factor <= .87 && profile.at(index - 1) > factor,
     load: factor <= .92 ? 1.2 : .84,
   }));
-  return { metres, sectionMetres: metres / sections.length, fuelPerLap: metres / 1000 * (.275 + circuit.power * .00037), sections };
+  return { metres, sectionMetres: metres / sections.length, fuelPerLap,
+    sectors: DEFAULT_GATES, sections, reference: null };
 }
 
 export function stintFuel(model, laps) {
@@ -65,7 +85,8 @@ export function driveStep(car, model, dt, {
   session = "race", maxProgress = Infinity, reliability = 70,
 }) {
   const sections = model.sections;
-  const index = Math.min(sections.length - 1, Math.floor(fraction(car.progress) * sections.length));
+  const sectionProgress = fraction(car.progress) * sections.length;
+  const index = Math.min(sections.length - 1, Math.floor(sectionProgress));
   const section = sections[index];
   const tyre = COMPOUNDS[car.compound] || COMPOUNDS.MÉDIO;
   const grip = sampleTyreGrip(tyre, car.tyreTemp, car.tyre, wetness);
@@ -82,20 +103,29 @@ export function driveStep(car, model, dt, {
   const spentMJ = deploying ? Math.min(car.ersMJ, (car.ersMode === "deploy" ? .25 : .13) * dt) : 0;
   const coefficient = performance * paceFactor * powerFactor * fuelFactor * damageFactor;
   const desired = segment => segment.target * coefficient *
-    (segment.straight ? .84 + .16 * grip : grip) * (segment.straight && aeroOpen ? 1.032 : 1);
+    (segment.straight ? .84 + .16 * grip : grip) *
+    (segment.straight ? model.reference ? (aeroOpen ? 1 : .966) : (aeroOpen ? 1.032 : 1) : 1);
   const nextSection = sections[(index + 1) % sections.length];
   const metresUntilNext = model.sectionMetres * (index + 1 - fraction(car.progress) * sections.length);
   const brakingCap = Math.sqrt(desired(nextSection) ** 2 + 2 * Math.max(7, 15 * grip) * metresUntilNext);
-  const speedCap = neutral === "SC" ? 42 : neutral === "VSC" ? 58 : neutral === "YELLOW" ? 61 : 99;
+  const speedCap = neutral === "SC" ? 42 : neutral === "VSC" ? 58 : neutral === "YELLOW" ? 61 : 103;
   const trafficFactor = gapSeconds < .55 && !section.straight ? .978 : 1;
-  const target = Math.min(speedCap, desired(section) * trafficFactor * (spentMJ ? 1.027 : 1), brakingCap);
-  const acceleration = limit((target - car.velocity) / dt, -19 * grip, (12 - car.velocity * .082) * powerFactor);
+  const profileSpeed = model.reference
+    ? desired(section) + (desired(nextSection) - desired(section)) * (sectionProgress - index)
+    : Math.min(desired(section), brakingCap);
+  const target = Math.min(speedCap, profileSpeed * trafficFactor * (spentMJ ? 1.027 : 1));
+  const maxAcceleration = model.reference ? Math.max(2.1, 18 - car.velocity * .16) : 12 - car.velocity * .082;
+  const brakingForce = model.reference ? 40 : 19;
+  const acceleration = limit((target - car.velocity) / dt, -brakingForce * grip, maxAcceleration * powerFactor);
   let velocity = Math.max(0, car.velocity + acceleration * dt);
   const proposed = (car.velocity + velocity) / 2 * dt;
   const metres = limit(proposed, 0, Math.max(0, (maxProgress - car.progress) * model.metres));
   if (metres < proposed) velocity = Math.min(velocity, metres / dt);
-  const brake = limit(-acceleration / 16, 0, 1);
-  const throttle = brake > .03 ? 0 : limit(.55 + acceleration / 13 + (section.straight ? .14 : 0), 0, 1);
+  const brake = limit(-acceleration / (brakingForce * .82), 0, 1);
+  const pedalCommand = model.reference && !restricted
+    ? section.pedal * .82 + Math.max(0, acceleration) / maxAcceleration * .18
+    : .55 + acceleration / 13 + (section.straight ? .14 : 0);
+  const throttle = brake > .03 ? 0 : limit(pedalCommand, 0, 1);
   const recoveredMJ = brake * (car.ersMode === "harvest" ? .24 : .17) * dt;
   const oldEnergy = car.ersMJ;
   car.ersMJ = limit(oldEnergy - spentMJ + recoveredMJ, 0, ERS_CAPACITY);
@@ -116,8 +146,9 @@ export function driveStep(car, model, dt, {
   car.brakeTemp = limit(car.brakeTemp + (190 + brake * 570 + thermalLoad * 145 - car.brakeTemp) * Math.min(.12 * dt, 1), 180, 1050);
   car.velocity = velocity;
   car.speed = velocity * 3.6;
-  car.gear = Math.min(8, GEAR_LIMITS.findIndex(speed => car.speed <= speed) + 1 || 8);
-  car.rpm = Math.round(5500 + (car.speed / GEAR_LIMITS[car.gear - 1]) * 5250);
+  const nextGear = GEAR_LIMITS.findIndex(speed => car.speed <= speed) + 1 || 8;
+  if (nextGear >= car.gear || car.speed < GEAR_LIMITS[nextGear - 1] - 3) car.gear = nextGear;
+  car.rpm = Math.round(limit(car.speed * F1_GEAR_REFERENCE.rpmPerKmh[car.gear - 1], 4600, 13100));
   car.throttle = Math.round(throttle * 100);
   car.brake = Math.round(brake * 100);
   car.aeroOpen = aeroOpen;
@@ -128,18 +159,26 @@ export function newTiming(start = 0, valid = false) {
   return { start, splitAt: start, sectors: [], passes: [], samples: [], peak: 0, best: null, last: null, valid };
 }
 
-export function recordTiming(car, from, to, start, dt, captureTrace, lostTime = false) {
+function timingGateAt(progress, gates) {
+  const lap = Math.floor(progress);
+  const offset = progress - lap;
+  return lap * 3 + (offset >= gates[0] ? 1 : 0) + (offset >= gates[1] ? 1 : 0);
+}
+
+export function recordTiming(car, from, to, start, dt, captureTrace, lostTime = false, gates = DEFAULT_GATES) {
   const timing = car.timing;
   if (lostTime) timing.valid = false;
   if (to <= from) return;
   timing.peak = Math.max(timing.peak, car.speed);
   const nextSample = Math.floor((to - Math.floor(from)) * 60);
   if (captureTrace && nextSample > timing.samples.length) {
-    timing.samples.push([rounded(Math.min(.999, to - Math.floor(from)) * 1000, 0), rounded(car.speed, 0), car.throttle, car.brake, rounded(start + dt - timing.start, 3)]);
+    timing.samples.push([rounded(Math.min(.999, to - Math.floor(from)) * 1000, 0), rounded(car.speed, 0), car.throttle, car.brake, rounded(start + dt - timing.start, 3), car.gear, car.rpm]);
   }
-  const lastGate = Math.floor(to * 3);
-  for (let gate = Math.floor(from * 3) + 1; gate <= lastGate; gate++) {
-    const gateTime = start + dt * (gate / 3 - from) / (to - from);
+  const lastGate = timingGateAt(to, gates);
+  for (let gate = timingGateAt(from, gates) + 1; gate <= lastGate; gate++) {
+    const cut = gates[((gate - 1) % 3 + 3) % 3];
+    const distance = Math.floor((gate - 1) / 3) + cut;
+    const gateTime = start + dt * (distance - from) / (to - from);
     timing.passes.push({ gate, time: gateTime });
     if (timing.passes.length > 9) timing.passes.shift();
     timing.sectors.push(rounded(gateTime - timing.splitAt, 3));

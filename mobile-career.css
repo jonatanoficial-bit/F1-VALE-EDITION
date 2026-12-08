@@ -1,0 +1,222 @@
+.mobile-nav { display: none; }
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.career-home { max-width: 1120px; margin: 0 auto; display: grid; gap: 12px; }
+.career-hero {
+  display: grid;
+  align-content: end;
+  min-height: clamp(170px, 29vh, 300px);
+  padding: clamp(16px, 3vw, 34px);
+  background-size: cover;
+  background-position: 50% 48%;
+  border: 1px solid #3d474f;
+  border-bottom: 2px solid var(--team-accent);
+}
+.career-hero h1 { max-width: 25ch; margin: 3px 0 7px; font-size: clamp(1.66rem, 4vw, 3.1rem); line-height: 1.02; }
+.career-hero p { margin: 0; }
+.career-hero__label { color: #efd194; font-size: .72rem; font-weight: 750; letter-spacing: .095em; }
+.career-stats {
+  display: grid;
+  grid-template-columns: .9fr 1.2fr .9fr;
+  margin: 0;
+  padding: 4px;
+  background: #11171c;
+  border: 1px solid #35424d;
+}
+.career-stats div { padding: 8px 10px; min-width: 0; }
+.career-stats div + div { border-left: 1px solid #35424d; }
+.career-stats dt { font-size: .76rem; color: #c2cbd2; }
+.career-stats dd { margin: 4px 0 0; color: #f0f4f8; font-size: clamp(.96rem, 2.3vw, 1.24rem); font-weight: 780; }
+.prep-card { margin: 0; padding: 13px 14px; border: 1px solid #34414c; border-left: 3px solid #dfbc75; background: #151c23; }
+.prep-card__heading, .prep-card__footer { display: flex; justify-content: space-between; align-items: center; gap: 9px; }
+.prep-card__heading { color: #d2dce4; font-size: .75rem; }
+.prep-card__heading b { color: #f5d98c; }
+.prep-card h2 { margin: 6px 0 4px; font-size: 1.23rem; line-height: 1.2; }
+.prep-card p { margin: 0 0 10px; color: #c7d0d9; font-size: .87rem; }
+.prep-card__footer strong { color: #ecc984; font-size: .84rem; }
+.prep-card__footer button, .menu-file-actions button, .mobile-link-group button {
+  min-height: 43px;
+  padding: 6px 11px;
+  border: 1px solid #586773;
+  border-radius: 2px;
+  background: #1d2832;
+  color: #f1f6fb;
+  font-size: .82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.compact-page-heading { margin: 0 0 12px; }
+.compact-page-heading h1 { font-size: clamp(1.6rem, 3.1vw, 2.38rem); margin: 0 0 5px; }
+.compact-page-heading p, .contract-panel p { margin: 0; color: #cbd4da; font-size: .87rem; }
+.panel-disclosure, .contract-panel, .gp-overview {
+  margin: 0 0 10px;
+  padding: 0 12px;
+  background: #141b22;
+  border: 1px solid #34414c;
+}
+.career-home .panel-disclosure { margin: 0; }
+.career-home .panel-disclosure[open], .mobile-links .panel-disclosure[open] { padding-bottom: 12px; }
+.panel-disclosure summary, .setup-options summary {
+  min-height: 45px;
+  padding: 12px 0;
+  color: #e8eef3;
+  font-size: .9rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+.panel-disclosure summary span { float: right; color: #aebbc5; font: 700 .78rem ui-monospace, monospace; }
+.panel-disclosure p { font-size: .86rem; color: #ced6dd; }
+.panel-disclosure[open] > section:not(.prep-card), .panel-disclosure[open] .table-wrap { margin-bottom: 12px; }
+.app-shell .prep-card + .panel-disclosure { margin-top: 10px; }
+.contract-panel h2 { margin: 12px 0 4px; font-size: 1.02rem; }
+.contract-panel p { padding: 8px 0 12px; }
+.contract-panel ul, .contract-list, .career-history { margin: 0; padding: 0; list-style: none; }
+.contract-row { display: flex; align-items: center; justify-content: space-between; gap: 9px; padding: 10px 0; border-top: 1px solid #34414c; }
+.contract-row div { min-width: 0; display: grid; gap: 3px; }
+.contract-row small, .contract-row span:not(.visually-hidden) { color: #c4cfd8; font-size: .77rem; overflow-wrap: anywhere; }
+.contract-row span.contract-expiring { color: #f0cd86; }
+.contract-row button { padding-inline: 10px; flex-shrink: 0; min-height: 43px; font-size: .75rem; }
+.career-history li { display: grid; gap: 4px; padding: 9px 0; border-top: 1px solid #34414c; }
+.career-history small { color: #c5cfd5; }
+.gp-overview { display: grid; grid-template-columns: minmax(92px, 32%) 1fr; align-items: center; gap: 12px; padding: 10px 12px; }
+.gp-overview .calendar-track { width: 100%; height: auto; aspect-ratio: 1.75; }
+.gp-overview h2 { margin: 0 0 4px; font-size: clamp(.9rem, 2.4vw, 1.21rem); }
+.gp-overview p { margin: 2px 0; font-size: .82rem; color: #ccd4de; }
+.gp-overview strong { color: #f3cf87; }
+.setup-options { margin: 8px 0 0; border-top: 1px solid #36414a; }
+.mobile-links { width: min(560px, calc(100% - 18px)); }
+.mobile-links header { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid #394751; }
+.mobile-links header h2 { margin: 0; font-size: 1.25rem; }
+#mobile-link-groups { padding: 4px 13px 13px; }
+.mobile-link-group { margin-bottom: 10px; }
+.mobile-link-group h3 { margin: 10px 0 5px; color: #d3dde4; font-size: .79rem; }
+.mobile-link-group div, .menu-file-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.mobile-link-group button { flex: 1 1 24%; }
+.menu-file-actions button { min-height: 43px; }
+.app-shell :is(a,summary,button):focus-visible, .mobile-links :is(summary,button):focus-visible {
+  outline: 2px solid #ffe098;
+  outline-offset: 2px;
+}
+
+@media (max-width: 880px) {
+  .app-shell { display: block; }
+  .app-shell .sidebar { display: none; }
+  .app-shell .topbar {
+    display: grid;
+    grid-template-columns: 42px minmax(0,1fr) auto;
+    align-items: center;
+    gap: 8px;
+    height: max(58px, calc(54px + env(safe-area-inset-top)));
+    padding: env(safe-area-inset-top) 10px 0;
+    background: #151c23;
+    border-bottom: 1px solid #3c4853;
+  }
+  .topbar .team-logo-plate { width: 40px; height: 38px; padding: 4px; }
+  .topbar .team-logo { width: 100%; height: 100%; }
+  .topbar__identity { min-width: 0; }
+  .topbar__identity > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .86rem; }
+  .topbar__identity small { font-size: .73rem; }
+  .app-shell .topbar__metrics { display: none; }
+  .app-shell .topbar .button--gold {
+    min-height: 44px;
+    border: 0;
+    border-radius: 3px;
+    padding: 0 11px;
+    background: #f2cf86;
+    color: #17130c;
+    font-size: .78rem;
+    letter-spacing: 0;
+    text-transform: none;
+    box-shadow: none;
+  }
+  .app-shell .content { padding: 12px 10px calc(74px + env(safe-area-inset-bottom)); }
+  .mobile-nav {
+    display: grid;
+    grid-template-columns: repeat(4,minmax(0,1fr));
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 25;
+    gap: 4px;
+    padding: 6px max(8px,env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));
+    background: #131a20;
+    border-top: 1px solid #3c4853;
+  }
+  .mobile-nav button {
+    display: grid;
+    place-items: center;
+    min-width: 0;
+    min-height: 46px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: #d8e0e7;
+    background: transparent;
+    font-size: .82rem;
+    font-weight: 760;
+    cursor: pointer;
+  }
+  .mobile-nav button[aria-current="page"] {
+    background: #352c1c;
+    border-color: #c3a363;
+    color: #ffe1a3;
+  }
+  .mobile-links { margin: auto auto max(8px,env(safe-area-inset-bottom)); max-height: min(75dvh, 620px); }
+  .career-hero { min-height: 147px; padding: 15px; }
+  .career-home { gap: 9px; }
+  .career-stats div { padding-inline: 7px; }
+  .prep-card { padding: 10px 11px; }
+  .calendar-grid { grid-template-columns: 1fr; }
+  .career-setup { grid-template-columns: 1fr; }
+}
+.strategy-details, .radio-details { margin-top: 8px; border-top: 1px solid #34414c; }
+.strategy-details summary, .radio-details summary {
+  display: list-item;
+  padding: 9px 2px;
+  color: #dee7ed;
+  font-size: .82rem;
+  font-weight: 720;
+  cursor: pointer;
+}
+.strategy-controls .pit-stop { margin-top: 5px; }
+@media (max-width: 880px) {
+  .strategy-details summary, .radio-details summary { min-height: 43px; padding-top: 12px; }
+  .driver-live:not(:has(.strategy-details[open])) .strategy-stats .strategy-extra { display: none; }
+}
+.mobile-link-group { border-bottom: 1px solid #33414a; margin-bottom: 0; }
+.mobile-link-group summary { min-height: 46px; padding: 11px 1px; color: #edf2f6; font-size: .93rem; font-weight: 750; cursor: pointer; }
+.mobile-link-group div { padding-bottom: 9px; }
+.mobile-links #mobile-link-groups > .panel-disclosure { margin-top: 10px; }
+.compact-inbox { display: grid; gap: 6px; margin: 0 0 11px; }
+.mail-compact { background: #141b22; border: 1px solid #384651; }
+.mail-compact.is-unread { border-left: 3px solid #e5c482; }
+.mail-compact summary { min-height: 45px; padding: 8px 11px; cursor: pointer; }
+.mail-compact summary strong { font-size: .91rem; }
+.mail-compact summary small { display: block; padding-left: 13px; margin-top: 3px; font-size: .73rem; color: #b3c0ca; }
+.mail-compact p { margin: 0; padding: 8px 12px 12px; color: #dae2e8; font-size: .9rem; }
+@media (max-width: 880px) {
+  body:has(#app:not([hidden])) .toast-region { bottom: calc(65px + env(safe-area-inset-bottom)); }
+  .app-shell .page-hero { min-height: 112px; margin-bottom: 11px; }
+  .app-shell .page-hero__content { padding: 11px; }
+  .app-shell .page-hero h1 { font-size: clamp(1.34rem, 5vw, 2.3rem); }
+  .app-shell .page-hero p { font-size: .82rem; line-height: 1.3; }
+}
+.season-data {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.season-data > div { padding: 7px; background: #1c2832; }
+.season-data dt { color: #c4d0da; font-size: .74rem; }
+.season-data dd { margin: 3px 0 0; font-size: .88rem; font-weight: 750; }
+.market-moves { list-style: none; padding: 0; font-size: .82rem; }
+.market-moves li { padding: 5px 0; border-bottom: 1px solid #34414c; }
+.season-reminder { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 9px; background: #191e23; border: 1px solid #4f4735; color: #e6d2a6; font-size: .82rem; }
+.season-reminder button { color: #f4d48d; background: transparent; border: 0; min-height: 44px; font-weight: 750; cursor: pointer; }
+.podium-year { color: #f5d389; font-weight: 750; font-size: .9rem; margin: 14px 0 8px; }

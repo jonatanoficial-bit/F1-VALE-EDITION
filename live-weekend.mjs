@@ -1,3 +1,4 @@
+import { gridLineup } from "./paddock.mjs";
 import {
   buildTrackModel, classifyFinish, COMPOUNDS, deltaAtDistance, driveStep, ERS_CAPACITY, initializeCar,
   intervalAtGate, newTiming, recordTiming, stintFuel,
@@ -58,23 +59,28 @@ export function developedCarRating(career, circuit) {
 
 export function driverGrid(career, circuit) {
   const teamId = career.team.id.replace("team-2026-", "");
-  const lineup = career.team.drivers;
-  const active = DRIVERS_2026.filter(driver => driver.seasonStatus === "active");
-  const reserve = active.filter(driver => driver.teamId === teamId && !lineup.some(item => item.id === driver.id));
-  let seat = 0;
-  const grid = active.map(driver => {
-    if (driver.teamId === teamId) {
-      const starter = lineup[seat++];
-      return { ...starter, teamId, overall: starter.overall ?? starter.rating };
-    }
-    if (lineup.some(item => item.id === driver.id)) return { ...reserve.shift(), teamId: driver.teamId };
-    return driver;
-  });
+  const grid = gridLineup(career);
   return grid.map((d,index)=>({
     ...d,team:TEAM[d.teamId],controlled:d.teamId===teamId,position:index+1,progress:Math.max(0,(22-index)*.002),best:null,last:null,
     tyre:100,tyreTemp:88,compound:index%3===0?"MÉDIO":"MACIO",startCompound:index%3===0?"MÉDIO":"MACIO",usedCompounds:[],engine:92,engineTemp:92,energy:100,ers:100,fuel:100,damage:0,trackWarnings:0,penalty:0,status:"RUNNING",retired:false,drs:false,speed:0,laps:0,inPit:false,pitRemaining:0,pitStops:0,plannedStops:circuit.tyre>80?2:1,pitHistory:[],pit:null,pitCooldown:0,lastPitLap:-20,totalPitTime:0,lastPitService:null,active:false,
     paceMode:"normal",engineMode:"standard",ersMode:"balanced",targetCompound:index%3===0?"DURO":"MÉDIO",pitLap:Math.max(8,Math.round(circuit.laps*.42)+(index%5)),eliminated:false,score:0,
   }));
+}
+
+function trackGeometry(path) {
+  const points = [...path.matchAll(/[ML]([0-9]+) ([0-9]+)/g)].map(([,x,y]) => [Number(x), Number(y)]);
+  points.push(points[0]);
+  const distances = [0];
+  for (let index = 1; index < points.length; index++) {
+    distances.push(distances[index - 1] + Math.hypot(
+      points[index][0] - points[index - 1][0], points[index][1] - points[index - 1][1]));
+  }
+  const distance = progress => {
+    const position = Math.min(points.length - 1, Math.max(0, progress * (points.length - 1)));
+    const index = Math.min(points.length - 2, Math.floor(position));
+    return distances[index] + (distances[index + 1] - distances[index]) * (position - index);
+  };
+  return progress => distance(progress) / distances.at(-1);
 }
 
 export function mountLiveWeekend(root,careerState,callbacks={}){
@@ -83,15 +89,25 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
   const qa = new URLSearchParams(location.search).has("qa");
   const durationFor = phase => ({ Q1: 1080, Q2: 900, Q3: 720, SQ: 600 })[phase] || 3600;
   const track = buildTrackModel(circuit);
-  const rainEvent=rng(`${career.saveId}:${circuit.id}:weather`)>0.64;
+  const mapFraction = track.reference ? trackGeometry(circuit.trackPath) : progress => progress;
+  const markerPositions = [0, ...track.sectors].map(mapFraction);
+  const savedForecast = career.technical.weekend.liveRace?.weather?.forecast;
+  const rainEvent = savedForecast ? savedForecast === "CHUVA PREVISTA"
+    : rng(`${career.saveId}:${career.season}:${circuit.id}:weather`) > .64;
   const sim={phase:"practice",segment:"TL1",practice:1,elapsed:0,duration:durationFor("TL1"),speed:1,running:false,finished:false,drivers:driverGrid(career,circuit),selectedId:career.team.drivers[0]?.id,grid:null,sprintGrid:null,events:["Direção de prova: pista liberada."],radio:[{sender:"Lara",text:"Pista aberta. Confirme o programa dos dois carros.",priority:"normal"}],lastFrame:performance.now(),lastPaint:0,q1Out:[],q2Out:[],raceStarted:false,eventIndex:0,nextEventAt:240,raceControl:"GREEN",neutralRemaining:0,stats:{safetyCars:0,virtualSafetyCars:0,redFlags:0,retirements:0,penalties:0},weather:{condition:"SECO",air:24+Math.round(rng(circuit.id)*8),track:31+Math.round(rng(`${circuit.id}:track`)*12),rain:0,wet:0,forecast:rainEvent?"CHUVA PREVISTA":"ESTÁVEL"}};
   let raf=0,path=null,pathLength=1;
+  const fullMap = "0 0 1000 520";
+  let compactMap = fullMap;
   let accumulator = 0;
   sim.camera = "track";
   sim.mobileTab = "track";
   sim.checkered = false;
   const timingRows = new Map();
+  const carMarkers = new Map();
+  const compactLayout = matchMedia("(max-width: 880px), (max-width: 1000px) and (max-height: 520px) and (orientation: landscape)");
   const playerCarRating = developedCarRating(career, circuit);
+
+  const pointAt = progress => path?.getPointAtLength(mapFraction(((progress % 1) + 1) % 1) * pathLength);
 
   const selected=()=>sim.drivers.find(d=>d.id===sim.selectedId)||sim.drivers[0];
   const isRaceSession=()=>sim.phase==="race"||sim.phase==="sprint";
@@ -126,19 +142,23 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
     root.innerHTML = `<div class="broadcast-shell" data-view="${sim.mobileTab}" style="--session:${sessionColor()}">
       <header class="broadcast-header">
         <div class="broadcast-brand"><b>VALE</b><span>RACE CONTROL</span></div>
-        <div class="broadcast-event"><b>${circuit.flag} ${esc(circuit.grandPrix)}</b><small>Etapa ${circuit.round} · ${(track.metres/1000).toFixed(3)} km</small></div>
+        <div class="broadcast-event"><b>${circuit.flag} ${esc(circuit.grandPrix)}</b><small>${career.season} · Etapa ${circuit.round} · ${(track.metres/1000).toFixed(3)} km</small><small id="mobile-race-lap" class="mobile-race-lap"></small></div>
         <div class="race-control-status" id="race-control-status" data-status="${sim.raceControl}"><strong>${rc.icon}</strong><span>${rc.label}</span></div>
         <div class="broadcast-clock"><small>${sessionName()}</small><strong id="live-clock">${fmtTime(sim.duration)}</strong></div>
         <button class="broadcast-exit" data-live="exit">Sair <span>e salvar</span></button>
       </header>
       <div class="session-toolbar">
-        <div class="race-tabs" role="group" aria-label="Painel da corrida">
-          ${[["track","Pista"],["strategy","Estratégia"],["timing","Tempos"]].map(([key,label])=>`<button type="button" data-live="mobile-tab" data-value="${key}" aria-pressed="${sim.mobileTab===key}">${label}</button>`).join("")}
-        </div>
-        <div class="weather-hud"><b id="weather-condition">${sim.weather.condition}</b><span id="weather-values"></span></div>
-        <div class="speed-bank" aria-label="Velocidade da simulação">
+        <div class="weather-hud desktop-weather"><b data-weather-condition>${sim.weather.condition}</b><span data-weather-values></span></div>
+        <div class="speed-bank" aria-label="Comandos da sessão">
           ${[1, 2, 4, 8].map(speed => `<button data-live="speed" data-value="${speed}" aria-pressed="${sim.speed===speed}" class="${sim.speed===speed?"is-active":""}">${speed}×</button>`).join("")}
           <button data-live="pause">${sim.running?"Pausar":sim.elapsed?"Continuar":"Iniciar"}</button>
+          <label class="speed-select"><select aria-label="Velocidade da simulação" data-live-speed>
+            ${[1,2,4,8].map(speed=>`<option value="${speed}" ${sim.speed===speed?"selected":""}>${speed}×</option>`).join("")}
+          </select></label>
+          ${isRaceSession() ? '<button class="quick-pit" data-live="open-pit">Box</button>' : ''}
+        </div>
+        <div class="race-tabs" role="group" aria-label="Painel da corrida">
+          ${[["track","Pista"],["strategy","Estratégia"],["timing","Tempos"]].map(([key,label])=>`<button type="button" data-live="mobile-tab" data-value="${key}" aria-pressed="${sim.mobileTab===key}">${label}</button>`).join("")}
         </div>
       </div>
       <main class="broadcast-main">
@@ -146,16 +166,21 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
         <section class="track-stage">
           <header class="track-heading"><div><p class="live-session-label">${sessionName()}</p><h1>${esc(circuit.name)}</h1></div><button class="camera-button" data-live="camera" aria-pressed="${sim.camera==="driver"}">Seguir piloto</button></header>
           <div class="track-map">
-            <svg viewBox="0 0 1000 520" role="img" aria-label="Mapa esquemático de ${esc(circuit.name)}">
+            <svg viewBox="0 0 1000 520" role="img" aria-label="Traçado ${track.reference ? "derivado de GPS" : "esquemático"} de ${esc(circuit.name)}">
               <path class="track-shadow" d="${circuit.trackPath}"/>
               <path id="live-track-line" class="track-line" d="${circuit.trackPath}"/>
-              ${["1","2","3"].map((sector,index)=>`<path class="track-sector track-sector--${sector}" d="${circuit.trackPath}" pathLength="300" stroke-dasharray="98 202" stroke-dashoffset="${-index*100}"/>`).join("")}
+              ${[0,1,2].map(index => {
+                const offset = markerPositions[index] * 1000;
+                const length = (markerPositions[index + 1] - markerPositions[index]) * 1000 - 4;
+                return `<path class="track-sector track-sector--${index+1}" d="${circuit.trackPath}" pathLength="1000" stroke-dasharray="${length} ${1000-length}" stroke-dashoffset="${-offset}"/>`;
+              }).join("")}
               <g class="sector-markers"></g>
               <g id="car-layer">${sim.drivers.map((driver,index)=>`<g class="map-car ${driver.controlled?"is-player":""}" data-car="${esc(driver.id)}"><circle r="${driver.controlled?13:9}" fill="${driver.team.color}"/><text x="0" y="3">${index+1}</text></g>`).join("")}</g>
             </svg>
             <div class="track-key"><span>S1</span><span>S2</span><span>S3</span></div>
           </div>
           <div class="driver-dash" id="driver-dash" aria-label="Dados do piloto selecionado"></div>
+          <div class="mobile-dash" id="mobile-dash" aria-label="Painel do piloto"></div>
           <div class="race-control"><div class="race-control-flag" id="race-flag-icon" data-status="${sim.raceControl}">${rc.icon}</div><div><b id="race-flag-label">${rc.label}</b><span id="race-message">${esc(sim.events[0])}</span></div></div>
           <div id="session-summary" class="session-summary" hidden></div>
         </section>
@@ -163,20 +188,44 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
           <h2 class="pit-wall-heading">Estratégia e telemetria</h2>
           <div id="driver-selector" class="driver-selector">${career.team.drivers.map(driver=>`<button data-live="select-driver" data-id="${esc(driver.id)}" class="${sim.selectedId===driver.id?"is-active":""}">${portrait(driver)}<span>${flagHtml(driver.name)} ${esc(driver.name.split(" ").pop())}</span></button>`).join("")}</div>
           <div id="telemetry-panel"></div>
+          <details class="mobile-telemetry"><summary>Telemetria ao vivo</summary>
+            <div class="driver-dash" id="mobile-telemetry-dash"></div>
+          </details>
+          <div class="weather-hud mobile-weather"><b data-weather-condition>${sim.weather.condition}</b><span data-weather-values></span></div>
         </aside>
       </main>
       <footer class="broadcast-footer"><span id="phase-progress">${sessionName()}</span><div class="footer-track"><i id="phase-bar"></i></div><span>${sim.weather.forecast}</span></footer>
+      ${isRaceSession() ? `<dialog class="quick-pit-dialog" aria-labelledby="quick-pit-title">
+        <form method="dialog"><button class="pit-dialog-close" aria-label="Fechar box" autofocus>×</button></form>
+        <h2 id="quick-pit-title">Parada no box</h2>
+        <p class="quick-pit-driver"></p><p class="quick-pit-status" role="status"></p>
+        <label class="control-label">Próximo pneu<select data-quick-compound>${Object.keys(COMPOUNDS).map(code=>`<option value="${code}">${code}</option>`).join("")}</select></label>
+        <button class="pit-primary" data-live="confirm-pit">Confirmar parada</button>
+      </dialog>` : ''}
     </div>`;
     timingRows.clear();
+    carMarkers.clear();
+    for (const car of root.querySelectorAll("[data-car]")) carMarkers.set(car.dataset.car, car);
     path=root.querySelector("#live-track-line");pathLength=path?.getTotalLength()||1;
     if (path) {
+      const bounds = path.getBBox();
+      const margin = 42;
+      compactMap = `${bounds.x - margin} ${bounds.y - margin} ${bounds.width + 2 * margin} ${bounds.height + 2 * margin}`;
       root.querySelector(".sector-markers").innerHTML = [0, 1, 2].map(index => {
-        const point = path.getPointAtLength(pathLength * index / 3);
+        const point = path.getPointAtLength(pathLength * markerPositions[index]);
         return `<circle cx="${point.x}" cy="${point.y}" r="6"/><text x="${point.x}" y="${point.y - 18}">${index ? "S"+(index+1) : "LARGADA"}</text>`;
       }).join("");
     }
     root.onclick=handleClick;root.oninput=handleInput;
-    root.onchange=event=>{if(event.target.dataset.setup)persist("Acerto atualizado durante a sessão.");};
+    root.onchange = event => {
+      if (event.target.dataset.setup) persist("Acerto atualizado durante a sessão.");
+      if (event.target.hasAttribute("data-live-speed")) setSpeed(Number(event.target.value));
+      if (event.target.hasAttribute("data-strategy")) {
+        handleInput(event);
+        paint(true);
+      }
+    };
+    root.querySelector(".mobile-telemetry").ontoggle = () => paint(true);
     paint(true);
   }
 
@@ -187,7 +236,26 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
     const send = `<button class="pit-primary" data-live="toggle-track" ${!d.controlled||d.eliminated||sim.finished?"disabled":""}>${d.active?"Recolher ao box":"Enviar à pista"}</button>`;
     if(sim.phase==="practice")return `<section class="driver-live">${header}${send}<h3>Acerto do carro</h3>${[["frontWing","Asa dianteira"],["rearWing","Asa traseira"],["suspension","Suspensão"],["brakeBalance","Balanço de freio"]].map(([key,label])=>`<label class="live-range"><span>${label}<b>${setup[key]}</b></span><input data-setup="${key}" type="range" min="0" max="100" value="${setup[key]}" ${!d.controlled||sim.finished?"disabled":""}></label>`).join("")}</section>`;
     if(isQualifyingSession())return `<section class="driver-live">${header}${send}<p class="strategy-note">A volta de saída fica fora da classificação. Envie os dois carros antes de iniciar o relógio.</p></section>`;
-    if(isRaceSession())return `<section class="driver-live">${raceReadout(d)}<fieldset class="strategy-controls" ${!d.controlled||sim.finished||d.retired?"disabled":""}><label class="control-label">RITMO<select data-strategy="paceMode"><option value="conserve" ${d.paceMode==="conserve"?"selected":""}>Poupar</option><option value="normal" ${d.paceMode==="normal"?"selected":""}>Normal</option><option value="attack" ${d.paceMode==="attack"?"selected":""}>Atacar</option></select></label><label class="control-label">MOTOR<select data-strategy="engineMode"><option value="conserve" ${d.engineMode==="conserve"?"selected":""}>Conservar</option><option value="standard" ${d.engineMode==="standard"?"selected":""}>Padrão</option><option value="push" ${d.engineMode==="push"?"selected":""}>Potência máxima</option></select></label><label class="control-label">ERS<select data-strategy="ersMode"><option value="harvest" ${d.ersMode==="harvest"?"selected":""}>Recarregar</option><option value="balanced" ${d.ersMode==="balanced"?"selected":""}>Equilibrado</option><option value="deploy" ${d.ersMode==="deploy"?"selected":""}>Atacar</option></select></label><label class="control-label">PLANO<select data-strategy="plannedStops">${(sim.phase==="sprint"?[0,1,2,3]:[1,2,3]).map(n=>`<option value="${n}" ${d.plannedStops===n?"selected":""}>${n} parada${n>1?"s":""}</option>`).join("")}</select></label><label class="control-label">PRÓXIMO PNEU<select data-strategy="targetCompound">${["MACIO","MÉDIO","DURO","INTERMEDIÁRIO","CHUVA"].map(c=>`<option ${d.targetCompound===c?"selected":""}>${c}</option>`).join("")}</select></label><label class="control-label">PRÓXIMO PIT<input data-strategy="pitLap" type="number" min="2" max="${sessionLaps()-1}" value="${d.pitLap}"></label><button class="pit-primary pit-stop" data-live="pit"></button></fieldset><div class="team-radio"></div></section>`;
+    if (isRaceSession()) {
+      const expanded = !compactLayout.matches;
+      const choice = (label, key, values) => `<label class="control-label">${label}<select data-strategy="${key}">
+        ${values.map(([value,text])=>`<option value="${value}" ${String(d[key])===String(value)?"selected":""}>${text}</option>`).join("")}
+      </select></label>`;
+      return `<section class="driver-live">${raceReadout(d)}
+        <fieldset class="strategy-controls" ${!d.controlled||sim.finished||d.retired?"disabled":""}>
+          ${choice("Ritmo", "paceMode", [["conserve","Poupar"],["normal","Normal"],["attack","Atacar"]])}
+          ${choice("Próximo pneu", "targetCompound", Object.keys(COMPOUNDS).map(code=>[code,code]))}
+          <button class="pit-primary pit-stop" data-live="pit"></button>
+          <details class="strategy-details" ${expanded?"open":""}><summary>Ajustes finos</summary>
+            ${choice("Motor", "engineMode", [["conserve","Conservar"],["standard","Padrão"],["push","Potência máxima"]])}
+            ${choice("ERS", "ersMode", [["harvest","Recarregar"],["balanced","Equilibrado"],["deploy","Atacar"]])}
+            ${choice("Plano de box", "plannedStops", (sim.phase==="sprint"?[0,1,2,3]:[1,2,3]).map(n=>[n,`${n} parada${n===1?"":"s"}`]))}
+            <label class="control-label">Volta da parada<input data-strategy="pitLap" type="number" min="2" max="${sessionLaps()-1}" value="${d.pitLap}"></label>
+          </details>
+        </fieldset>
+        <details class="radio-details" ${expanded?"open":""}><summary>Rádio da equipe</summary><div class="team-radio"></div></details>
+      </section>`;
+    }
     return `<section class="driver-live"><h2>Fim de semana concluído</h2><p>Resultado e troféu foram gravados no save.</p></section>`;
   }
 
@@ -201,16 +269,14 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
       <div class="strategy-stats">
         <div><span>Combustível</span><strong>${driver.fuelKg.toFixed(1)} kg</strong></div>
         <div><span>Margem estimada</span><strong class="${margin < 0 ? "low-fuel" : ""}">${margin >= 0 ? "+" : ""}${margin.toFixed(1)} kg</strong></div>
-        <div><span>Motor</span><strong>${Math.round(driver.engineTemp)} °C</strong></div>
-        <div><span>Freios</span><strong>${Math.round(driver.brakeTemp)} °C</strong></div>
+        <div class="strategy-extra"><span>Motor</span><strong>${Math.round(driver.engineTemp)} °C</strong></div>
+        <div class="strategy-extra"><span>Freios</span><strong>${Math.round(driver.brakeTemp)} °C</strong></div>
       </div>
       <p class="pit-detail">${pitDetail(driver)}</p>
     </div>`;
   }
 
-  function paintDash(driver) {
-    const dash = root.querySelector("#driver-dash");
-    if (!dash) return;
+  function paintDash(dash, driver) {
     const lap = driver.timing.best;
     const delta = deltaAtDistance(driver, sim.elapsed);
     const deltaLabel = delta === null ? "—" : `${delta > 0 ? "+" : ""}${delta.toFixed(3)}`;
@@ -223,7 +289,7 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
       <div class="dash-primary">
         <div class="dash-speed"><strong>${Math.round(driver.speed)}</strong><span>km/h</span></div>
         <div class="dash-gear"><strong>${driver.speed >= 1 ? driver.gear : "N"}</strong><span>Marcha</span></div>
-        <div class="dash-rpm"><span>RPM <b>${driver.speed >= 1 ? driver.rpm : 0}</b></span><meter min="0" max="11000" value="${driver.speed >= 1 ? driver.rpm : 0}"></meter></div>
+        <div class="dash-rpm"><span>RPM <b>${driver.speed >= 1 ? driver.rpm : 0}</b></span><meter min="0" max="13500" value="${driver.speed >= 1 ? driver.rpm : 0}"></meter></div>
         <div class="dash-delta ${delta > 0 ? "is-slower" : delta !== null ? "is-faster" : ""}"><strong>${deltaLabel}</strong><span>Δ volta</span></div>
       </div>
       <div class="dash-sectors">${[0,1,2].map(index=>`<div><span>S${index+1}</span><strong>${Number.isFinite(sectors[index]) ? sectors[index].toFixed(3) : "—"}</strong></div>`).join("")}<div><span>Melhor volta</span><strong>${lapTime(lap?.time)}</strong></div></div>
@@ -235,15 +301,58 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
       <div class="dash-resources"><span><b>${driver.compound}</b> · ${Math.round(driver.tyre)}% · ${Math.round(driver.tyreTemp)} °C · ${driver.tyreAge.toFixed(1)} V</span><span>${driver.fuelKg.toFixed(1)} kg</span><span>${driver.electricalPowerKW>0?"+" : ""}${driver.electricalPowerKW} kW</span></div>`;
   }
 
+  function paintMobileDash(driver, sorted) {
+    const dash = root.querySelector("#mobile-dash");
+    const ahead = sorted[driver.position - 2];
+    const delta = isRaceSession() ? (ahead ? gapText(driver, ahead) : "—") : lapTime(driver.best);
+    const position = isRaceSession() ? `P${driver.position} · ` : "";
+    dash.innerHTML = `
+      <div class="mobile-dash__identity"><b>${position}${esc(driver.name)}</b><span>${driver.retired ? esc(driver.status) : driver.inPit ? "No box" : `${driver.compound} · ${Math.round(driver.tyre)}%`}</span></div>
+      <div class="mobile-dash__metrics">
+        <div><strong>${Math.round(driver.speed)}</strong><small>km/h</small></div>
+        <div><strong>${driver.speed >= 1 ? driver.gear : "N"}</strong><small>Marcha</small></div>
+        <div><strong>${delta}</strong><small>${isRaceSession() ? "Carro à frente" : "Melhor volta"}</small></div>
+      </div>`;
+  }
+
+  function pitCommand(driver) {
+    if (!driver.controlled) return { label: "Box", status: "Selecione um piloto da sua equipe.", blocked: true };
+    if (driver.retired) return { label: "Box", status: "Carro fora da corrida.", blocked: true };
+    if (driver.inPit) return { label: "No box", status: pitDetail(driver), blocked: true };
+    if (sim.checkered || sim.finished || Math.floor(driver.progress) >= sessionLaps() - 1) {
+      return { label: "Box", status: "Parada indisponível na volta final.", blocked: true };
+    }
+    if (driver.pitCooldown > 0) return { label: "Box", status: "Aguarde uma volta após a parada.", blocked: true };
+    return driver.pitRequested
+      ? { label: "Box ✓", status: "Entrada no fim da volta.", blocked: false }
+      : { label: "Box", status: "Escolha o próximo pneu e confirme a parada.", blocked: false };
+  }
+
+  function paintQuickPit(driver) {
+    const state = pitCommand(driver);
+    const shortcut = root.querySelector('[data-live="open-pit"]');
+    shortcut.textContent = state.label;
+    shortcut.dataset.requested = String(driver.pitRequested);
+    const dialog = root.querySelector(".quick-pit-dialog");
+    if (!dialog.open) return;
+    const confirm = dialog.querySelector('[data-live="confirm-pit"]');
+    const status = dialog.querySelector(".quick-pit-status");
+    dialog.querySelector(".quick-pit-driver").textContent = driver.name;
+    if (status.textContent !== state.status) status.textContent = state.status;
+    dialog.querySelector("[data-quick-compound]").disabled = state.blocked || driver.pitRequested;
+    confirm.disabled = state.blocked;
+    confirm.textContent = driver.pitRequested ? "Cancelar parada" : "Confirmar parada";
+  }
+
   function updateRacePanel(panel, driver) {
     panel.querySelector(".race-readout").outerHTML = raceReadout(driver);
     const radio = panel.querySelector(".team-radio");
-    radio.innerHTML = `<b>RÁDIO DA EQUIPE</b>${sim.radio.slice(0,3).map(item =>
+    radio.innerHTML = `${sim.radio.slice(0,3).map(item =>
       `<p class="${item.priority}"><strong>${esc(item.sender)}</strong> ${esc(item.text)}</p>`).join("")}`;
     const controls = panel.querySelector(".strategy-controls");
     controls.disabled = !driver.controlled || driver.retired || driver.finishTime !== null || sim.finished;
     const pit = controls.querySelector('[data-live="pit"]');
-    pit.disabled = sim.checkered || driver.inPit || driver.pitCooldown > 0;
+    pit.disabled = pitCommand(driver).blocked;
     pit.textContent = driver.inPit ? pitDetail(driver) : driver.retired ? "CARRO FORA" :
       driver.pitCooldown > 0 ? "Aguarde uma volta" : driver.pitRequested ? "Cancelar parada" : "Chamar para o box";
     for (const key of ["pitLap", "targetCompound"]) {
@@ -281,35 +390,60 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
 
   function paint(force=false){
     const now=performance.now();if(!force&&now-sim.lastPaint<110)return;sim.lastPaint=now;const sorted=order(),lead=sorted.find(d=>!d.retired);sorted.forEach((d,i)=>d.position=i+1);
+    const compact = compactLayout.matches;
+    const mapVisible = !compact || sim.mobileTab === "track";
+    const strategyVisible = !compact || sim.mobileTab === "strategy";
     const list = root.querySelector("#timing-list");
-    if (list) paintTiming(list, sorted, lead);
-    const lapLabel=root.querySelector("#live-lap-label");if(lapLabel)lapLabel.textContent=isRaceSession()?`VOLTA ${Math.min(sessionLaps(),Math.floor(lead?.progress||0)+1)}/${sessionLaps()}`:"TEMPO";
+    if (!list) return;
+    if (force || !compact || sim.mobileTab === "timing") paintTiming(list, sorted, lead);
+    const lap = isRaceSession() ? `VOLTA ${clamp(Math.floor(lead?.progress || 0) + 1, 1, sessionLaps())}/${sessionLaps()}` : "";
+    root.querySelector("#live-lap-label").textContent = lap || "TEMPO";
+    root.querySelector("#mobile-race-lap").textContent = lap || sim.weather.condition;
     const clock=root.querySelector("#live-clock");if(clock)clock.textContent=fmtTime(isRaceSession()?sim.elapsed:sim.duration-sim.elapsed);
     const bar=root.querySelector("#phase-bar");if(bar)bar.style.width=`${clamp((isRaceSession()?(lead?.progress||0)/sessionLaps():sim.elapsed/sim.duration)*100)}%`;
     const meta=raceControlMeta(),rc=root.querySelector("#race-control-status"),ri=root.querySelector("#race-flag-icon"),rl=root.querySelector("#race-flag-label");if(rc){rc.dataset.status=sim.raceControl;rc.querySelector("strong").textContent=meta.icon;rc.querySelector("span").textContent=meta.label}if(ri){ri.dataset.status=sim.raceControl;ri.textContent=meta.icon}if(rl)rl.textContent=meta.label;
-    const wc=root.querySelector("#weather-condition"),wv=root.querySelector("#weather-values");if(wc)wc.textContent=sim.weather.condition;if(wv)wv.textContent=`AR ${sim.weather.air}° · PISTA ${Math.round(sim.weather.track)} °C · UMIDADE DA PISTA ${Math.round(sim.weather.wet)}%`;
+    for (const label of root.querySelectorAll("[data-weather-condition]")) label.textContent = sim.weather.condition;
+    for (const label of root.querySelectorAll("[data-weather-values]")) {
+      label.textContent = `AR ${sim.weather.air}° · PISTA ${Math.round(sim.weather.track)} °C · UMIDADE DA PISTA ${Math.round(sim.weather.wet)}%`;
+    }
     const panel = root.querySelector("#telemetry-panel");
     const driver = selected();
-    if (panel && force) panel.innerHTML = telemetryHtml();
-    if (panel && isRaceSession()) updateRacePanel(panel, driver);
-    if (panel && !isRaceSession()) {
+    if (panel.dataset.driverId !== driver.id) {
+      panel.innerHTML = telemetryHtml();
+      panel.dataset.driverId = driver.id;
+    }
+    if (isRaceSession()) {
+      if (strategyVisible || force) updateRacePanel(panel, driver);
+      if (compact) paintQuickPit(driver);
+    } else {
       const status = panel.querySelector(".driver-status");
       if (status) status.textContent = driver.eliminated ? "Eliminado" : driver.active ? "Em pista" : "Nos boxes";
+      const send = panel.querySelector('[data-live="toggle-track"]');
+      if (send) {
+        send.textContent = driver.active ? "Recolher ao box" : "Enviar à pista";
+        send.disabled = !driver.controlled || driver.eliminated || sim.finished;
+      }
     }
-    paintDash(driver);
+    if (!compact) paintDash(root.querySelector("#driver-dash"), driver);
+    if (compact && strategyVisible && root.querySelector(".mobile-telemetry").open) {
+      paintDash(root.querySelector("#mobile-telemetry-dash"), driver);
+    }
+    if (!mapVisible) return;
+    if (compact) paintMobileDash(driver, sorted);
     const svg = path?.ownerSVGElement;
     if (svg) {
-      const point = path.getPointAtLength(((driver.progress % 1 + 1) % 1) * pathLength);
-      svg.setAttribute("viewBox", sim.camera === "driver" ? `${point.x - 220} ${point.y - 130} 440 260` : "0 0 1000 520");
+      const point = pointAt(driver.progress);
+      const view = sim.camera === "driver" ? `${point.x - 220} ${point.y - 130} 440 260` : compact ? compactMap : fullMap;
+      if (svg.getAttribute("viewBox") !== view) svg.setAttribute("viewBox", view);
     }
-    for(const d of sim.drivers){const car=root.querySelector(`[data-car="${CSS.escape(d.id)}"]`);if(!car||d.eliminated&&isQualifyingSession()){if(car)car.style.opacity=".15";continue}const point=path?.getPointAtLength(((d.progress%1)+1)%1*pathLength);if(point)car.setAttribute("transform",`translate(${point.x} ${point.y})`);car.style.opacity=d.retired?".12":d.active||isRaceSession()?"1":".32"}
+    for(const d of sim.drivers){const car=carMarkers.get(d.id);if(!car||d.eliminated&&isQualifyingSession()){if(car)car.style.opacity=".15";continue}const point=pointAt(d.progress);if(point)car.setAttribute("transform",`translate(${point.x} ${point.y})`);car.style.opacity=d.retired?".12":d.active||isRaceSession()?"1":".32"}
   }
 
   function pushEvent(text,radio=null){sim.events.unshift(text);sim.events=sim.events.slice(0,20);const msg=root.querySelector("#race-message");if(msg)msg.textContent=text;if(radio){sim.radio.unshift(radio);sim.radio=sim.radio.slice(0,8)}}
   function setControl(status,duration=0,message=""){sim.raceControl=status;sim.neutralRemaining=duration;if(message)pushEvent(message)}
   function updateWeather(dt){if(rainEvent&&isRaceSession()){const lap=leader()?.progress||0,target=lap>sessionLaps()*.28&&lap<sessionLaps()*.72?72:0;sim.weather.rain+=Math.sign(target-sim.weather.rain)*Math.min(Math.abs(target-sim.weather.rain),dt*1.1)}sim.weather.wet=clamp(sim.weather.wet+(sim.weather.rain>8?dt*.7:-dt*.28));sim.weather.track=clamp(sim.weather.track+(sim.weather.rain>10?-dt*.03:dt*.008),18,48);sim.weather.condition=sim.weather.rain>48?"CHUVA FORTE":sim.weather.rain>8?"CHUVA":sim.weather.wet>18?"PISTA ÚMIDA":"SECO"}
   function setupFit(driver){return driver.controlled ? setupScore(career.technical, circuit) : 90;}
-  const rivalTeamRating=id=>({mercedes:92,ferrari:89,mclaren:87,"red-bull":84,"racing-bulls":73,alpine:72,haas:68,audi:67,williams:66,"aston-martin":63,cadillac:61}[id]||68);
+  const rivalTeamRating = id => career.paddock?.rivals[id]?.overall ?? 68;
   function clearCar(driver, race = false) {
     const fuel = race ? stintFuel(track, sessionLaps()) : Math.max(12, track.fuelPerLap * 8);
     initializeCar(driver, fuel);
@@ -322,8 +456,8 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
   function driveCar(driver, dt, { gapSeconds, maxProgress, neutral } = {}) {
     const qualifying = isQualifyingSession(), racing = isRaceSession();
     const rating = driver.controlled ? playerCarRating : rivalTeamRating(driver.teamId);
-    const ability = (driver.overall * .6 + rating * .3 + setupFit(driver) * .1 - 82) / 480;
-    const reference = (qualifying ? 1.035 : racing ? 1 : .974) + ability;
+    const ability = (driver.overall * .6 + rating * .3 + setupFit(driver) * .1 - 90) / 480;
+    const reference = (qualifying || racing ? 1 : .974) + ability;
     const previous = driver.progress;
     driver.progress += driveStep(driver, track, dt, {
       performance: reference, trackTemp: sim.weather.track, wetness: sim.weather.wet, neutral,
@@ -331,7 +465,7 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
       reliability: driver.controlled ? career.technical.car.reliability : 70,
     });
     recordTiming(driver, previous, driver.progress, sim.elapsed - dt, dt, driver.controlled,
-      ["RED", "SC", "VSC", "YELLOW"].includes(neutral));
+      ["RED", "SC", "VSC", "YELLOW"].includes(neutral), track.sectors);
     driver.best = driver.timing.best?.time ?? null;
     driver.last = driver.timing.last?.time ?? null;
   }
@@ -359,7 +493,7 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
   }
   function chooseIncidentDriver(seed){const eligible=sim.drivers.filter(d=>!d.retired&&!d.inPit&&d.finishTime===null);return eligible[Math.floor(rng(seed)*eligible.length)]}
   function maybeRaceEvent(){
-    if(sim.elapsed<sim.nextEventAt||sim.raceControl!=="GREEN")return;const index=sim.eventIndex++,roll=rng(`${career.saveId}:${circuit.id}:${sim.phase}:event:${index}`),lap=Math.floor(leader()?.progress||0)+1;sim.nextEventAt+=220+Math.round(rng(`${circuit.id}:spacing:${index}`)*160);
+    if(sim.elapsed<sim.nextEventAt||sim.raceControl!=="GREEN")return;const index=sim.eventIndex++,roll=rng(`${career.saveId}:${career.season}:${circuit.id}:${sim.phase}:event:${index}`),lap=Math.floor(leader()?.progress||0)+1;sim.nextEventAt+=220+Math.round(rng(`${circuit.id}:spacing:${index}`)*160);
     if(roll<.07&&sim.stats.redFlags<1){sim.stats.redFlags++;setControl("RED",55,`🔴 Bandeira vermelha na volta ${lap}. Sessão interrompida; relógio e carros neutralizados.`);return}
     if(roll<.16&&sim.stats.safetyCars<2){sim.stats.safetyCars++;setControl("SC",110,"SC Safety Car na pista. Pelotão deve reduzir e não pode ultrapassar.");return}
     if(roll<.27&&sim.stats.virtualSafetyCars<2){sim.stats.virtualSafetyCars++;setControl("VSC",70,"VSC acionado. Todos devem respeitar o delta mínimo.");return}
@@ -494,6 +628,7 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
     weekend.telemetryReport[sim.segment] = sim.drivers.filter(driver => driver.controlled).map(driver => ({
       id: driver.id, name: driver.name, best: driver.timing.best, last: driver.timing.last,
       completedLaps: Math.floor(driver.progress), fuelKg: +driver.fuelKg.toFixed(2),
+      sourceModel: "2026",
       pitHistory: driver.pitHistory.map(stop => ({ lap: stop.lap + 1, compound: stop.compound, time: +stop.total.toFixed(2) })),
     }));
   }
@@ -502,6 +637,7 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
   function finishQualifying(){const sorted=order().filter(d=>!d.eliminated);if(sim.phase==="sprint-qualifying"){const grid=sorted.slice();grid.forEach((d,i)=>d.position=i+1);sim.sprintGrid=grid;showSummary("GRID DA SPRINT DEFINIDO",grid.slice(0,10),"INICIAR SPRINT");persist(`Grid da Sprint definido para ${circuit.name}.`);return}if(sim.segment==="Q1"){const out=sorted.slice(16);out.forEach(d=>d.eliminated=true);sim.q1Out=out;showSummary("Q1 CONCLUÍDO",sorted.slice(0,16),"AVANÇAR PARA Q2");persist("Telemetria de Q1 gravada.")}else if(sim.segment==="Q2"){const out=sorted.slice(10);out.forEach(d=>d.eliminated=true);sim.q2Out=out;showSummary("Q2 CONCLUÍDO",sorted.slice(0,10),"AVANÇAR PARA Q3");persist("Telemetria de Q2 gravada.")}else{const top=sorted.slice(0,10),grid=[...top,...sim.q2Out,...sim.q1Out];grid.forEach((d,i)=>d.position=i+1);sim.grid=grid;career.technical.weekend.qualifying=grid.map(d=>({driverId:d.id,name:d.name,teamId:d.teamId,position:d.position,bestLap:d.best}));career.technical.weekend.phase="grid-set";showSummary("GRID DE LARGADA DEFINIDO",grid.slice(0,10),"INICIAR CORRIDA");persist(`Grid completo definido para ${circuit.name}.`)}}
   function showMobileTab(value) {
     sim.mobileTab = value;
+    root.querySelector(".broadcast-main").scrollTop = 0;
     root.querySelector(".broadcast-shell").dataset.view = value;
     root.querySelectorAll('[data-live="mobile-tab"]').forEach(item => {
       item.setAttribute("aria-pressed", String(item.dataset.value === value));
@@ -551,8 +687,7 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
   }
 
   function requestPit(driver) {
-    if (sim.checkered || driver.inPit || driver.retired || driver.pitCooldown > 0 ||
-        Math.floor(driver.progress) >= sessionLaps() - 1) return;
+    if (pitCommand(driver).blocked) return;
     driver.pitRequested = !driver.pitRequested;
     pushEvent(driver.pitRequested
       ? `${driver.name} recebeu a ordem. Entrada no fim da volta.`
@@ -610,7 +745,7 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
     sim.raceControl = "CHEQUERED";
     saveTelemetry();
     delete career.technical.weekend.liveRace;
-    const saved = recordSprintResult(career, raceRows(), sim.stats);
+    const saved = recordSprintResult(career, raceRows(), { ...sim.stats, season: career.season, circuitId: circuit.id });
     if (saved.ok) career = saved.state;
     persist(saved.reason);
     showSummary("SPRINT CONCLUÍDA", order().slice(0, 10), "AVANÇAR PARA CLASSIFICAÇÃO");
@@ -622,13 +757,13 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
     sim.raceControl = "CHEQUERED";
     saveTelemetry();
     delete career.technical.weekend.liveRace;
-    const saved = recordRaceResult(career, raceRows(), sim.stats);
+    const saved = recordRaceResult(career, raceRows(), { ...sim.stats, season: career.season, circuitId: circuit.id });
     if (saved.ok) career = saved.state;
     persist(saved.reason);
     sim.phase = "podium";
-    renderPodium(classifyFinish(sim.drivers).filter(driver => !driver.retired));
+    renderPodium(classifyFinish(sim.drivers).filter(driver => !driver.retired), saved.seasonComplete);
   }
-  function renderPodium(result) {
+  function renderPodium(result, yearEnded) {
     cancelAnimationFrame(raf);
     const medals = ["🏆", "🥈", "🥉"];
     const places = ["first", "second", "third"];
@@ -636,7 +771,9 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
       const driver = result[index];
       return `<article class="podium-place ${places[index]}"><span>${medals[index]}</span>${portrait(driver)}<h2>${flagHtml(driver.name)} ${esc(driver.name)}</h2><b>${driver.team.name}</b><i>${index + 1}</i></article>`;
     }).join("");
-    root.innerHTML = `<section class="podium-screen"><div class="confetti-layer"></div><button class="broadcast-exit" data-live="exit">SAIR E SALVAR</button><p class="eyebrow">${circuit.flag} ${esc(circuit.grandPrix.toUpperCase())}</p><h1>${stage ? "PÓDIO" : "SEM CLASSIFICADOS"}</h1><div class="podium-stage">${stage}</div><div class="podium-actions"><button class="pit-primary" data-live="exit">VOLTAR AO PADDOCK</button></div></section>`;
+    const update = yearEnded
+      ? `<p class="podium-year">Temporada ${career.season} preparada · ${career.status === "employed" ? "Pré-temporada" : "Novas propostas no paddock"}</p>` : "";
+    root.innerHTML = `<section class="podium-screen"><div class="confetti-layer"></div><button class="broadcast-exit" data-live="exit">SAIR E SALVAR</button><p class="eyebrow">${circuit.flag} ${esc(circuit.grandPrix.toUpperCase())}</p><h1>${stage ? "PÓDIO" : "SEM CLASSIFICADOS"}</h1><div class="podium-stage">${stage}</div>${update}<div class="podium-actions"><button class="pit-primary" data-live="exit">VOLTAR AO PADDOCK</button></div></section>`;
     root.querySelector(".podium-actions button").focus();
   }
   function saveRaceCheckpoint() {
@@ -646,13 +783,13 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
       nextEventAt, neutralRemaining, checkered, finishDeadline,
     } = sim;
     career.technical.weekend.liveRace = {
-      version: 1, circuitId: circuit.id, phase, elapsed, drivers, weather, stats, wetRace,
+      version: 2, circuitId: circuit.id, phase, elapsed, drivers, weather, stats, wetRace,
       raceControl, eventIndex, nextEventAt, neutralRemaining, checkered, finishDeadline,
     };
   }
 
   function restoreRaceCheckpoint(checkpoint) {
-    if (checkpoint?.version !== 1 || checkpoint.circuitId !== circuit.id ||
+    if (![1, 2].includes(checkpoint?.version) || checkpoint.circuitId !== circuit.id ||
         !["race", "sprint"].includes(checkpoint.phase) || ![checkpoint.elapsed, checkpoint.eventIndex,
           checkpoint.nextEventAt, checkpoint.neutralRemaining].every(Number.isFinite) ||
         !Object.hasOwn(CONTROL, checkpoint.raceControl) || checkpoint.elapsed <= 0 ||
@@ -673,7 +810,10 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
           !Object.hasOwn(COMPOUNDS, saved.targetCompound) || !timing || !Array.isArray(timing.passes) ||
           !Array.isArray(timing.samples) || !Array.isArray(timing.sectors) || !Array.isArray(saved.pitHistory) ||
           !Array.isArray(saved.usedCompounds) || (saved.inPit && (!saved.pit || !Object.hasOwn(COMPOUNDS, saved.pit.compound)))) return false;
-      restored.push({ ...saved, name: driver.name, team: driver.team, teamId: driver.teamId, overall: driver.overall, controlled: driver.controlled });
+      const bridge = checkpoint.version === 1
+        ? { timing: newTiming(checkpoint.elapsed, false), best: null, last: null } : {};
+      restored.push({ ...saved, ...bridge, name: driver.name, team: driver.team,
+        teamId: driver.teamId, overall: driver.overall, controlled: driver.controlled });
       lineup.delete(saved.id);
     }
 
@@ -694,15 +834,34 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
   }
 
   function persist(message){career.updatedAt=new Date().toISOString();callbacks.onSave?.(clone(career),message)}
-  function exitLive() {
+  function pauseForBackground() {
+    if (!document.hidden || !isRaceSession() || sim.finished || sim.elapsed === 0) return;
+    sim.running = false;
     cancelAnimationFrame(raf);
+    root.querySelector('[data-live="pause"]').textContent = "Continuar";
     saveRaceCheckpoint();
-    persist("Fim de semana salvo.");
+    persist("");
+  }
+
+  function repaintLayout() {
+    paint(true);
+  }
+
+  function destroy() {
+    cancelAnimationFrame(raf);
+    document.removeEventListener("visibilitychange", pauseForBackground);
+    compactLayout.removeEventListener("change", repaintLayout);
     root.onclick = null;
     root.oninput = null;
     root.onchange = null;
     root.hidden = true;
     root.innerHTML = "";
+  }
+
+  function exitLive() {
+    saveRaceCheckpoint();
+    persist("Fim de semana salvo.");
+    destroy();
     callbacks.onExit?.(clone(career));
   }
   function handleInput(event) {
@@ -718,6 +877,17 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
     }
   }
 
+  function setSpeed(speed) {
+    if (![1, 2, 4, 8].includes(speed)) return;
+    sim.speed = speed;
+    root.querySelectorAll('[data-live="speed"]').forEach(button => {
+      const active = Number(button.dataset.value) === speed;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+    root.querySelector("[data-live-speed]").value = String(speed);
+  }
+
   function handleClick(event) {
     const button = event.target.closest("[data-live]");
     if (!button) return;
@@ -725,6 +895,7 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
     if (action === "exit") return exitLive();
     if (action === "mobile-tab") {
       showMobileTab(value);
+      paint(true);
       return;
     }
     if (action === "camera") {
@@ -734,13 +905,7 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
       paint(true);
       return;
     }
-    if (action === "speed") {
-      sim.speed = Number(value);
-      root.querySelectorAll('[data-live="speed"]').forEach(item => {
-        item.classList.toggle("is-active", item === button);
-        item.setAttribute("aria-pressed", String(item === button));
-      });
-    }
+    if (action === "speed") setSpeed(Number(value));
     if (action === "pause" && !sim.finished) {
       sim.running = !sim.running;
       button.textContent = sim.running ? "Pausar" : "Continuar";
@@ -749,6 +914,10 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
         raf = requestAnimationFrame(tick);
       } else {
         cancelAnimationFrame(raf);
+        if (isRaceSession() && sim.elapsed > 0) {
+          saveRaceCheckpoint();
+          persist("");
+        }
       }
     }
     if (action === "select-driver") {
@@ -758,6 +927,22 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
     }
     if (action === "next-session" && sim.finished) return nextSession();
     const driver = selected();
+    if (action === "open-pit") {
+      const dialog = root.querySelector(".quick-pit-dialog");
+      dialog.querySelector("[data-quick-compound]").value = driver.targetCompound;
+      dialog.showModal();
+      paintQuickPit(driver);
+      return;
+    }
+    if (action === "confirm-pit") {
+      if (pitCommand(driver).blocked) return;
+      const dialog = root.querySelector(".quick-pit-dialog");
+      if (!driver.pitRequested) driver.targetCompound = dialog.querySelector("[data-quick-compound]").value;
+      requestPit(driver);
+      dialog.close();
+      paint(true);
+      return;
+    }
     if (!driver.controlled || sim.finished || driver.eliminated || driver.retired) return;
     if (action === "toggle-track") {
       driver.active = !driver.active;
@@ -772,11 +957,13 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
     }
     if (action === "pit") {
       requestPit(driver);
-      paint();
+      paint(true);
     }
   }
 
   const weekend = career.technical.weekend;
+  document.addEventListener("visibilitychange", pauseForBackground);
+  compactLayout.addEventListener("change", repaintLayout);
   const savedGrid = weekend.qualifying;
   const grid = Array.isArray(savedGrid) && savedGrid.length === sim.drivers.length
     ? savedGrid.map(entry => sim.drivers.find(driver => driver.id === entry.driverId))
@@ -796,14 +983,5 @@ export function mountLiveWeekend(root,careerState,callbacks={}){
       nextSession();
     }
   }
-  return {
-    destroy() {
-      cancelAnimationFrame(raf);
-      root.onclick = null;
-      root.oninput = null;
-      root.onchange = null;
-      root.hidden = true;
-      root.innerHTML = "";
-    },
-  };
+  return { destroy };
 }

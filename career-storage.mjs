@@ -4,11 +4,15 @@ const SAVE_KEY = "f1-vale-gold-edition:career:v1";
 const BACKUP_KEY = `${SAVE_KEY}:backup`;
 export const MAX_SAVE_BYTES = 4 * 1024 * 1024;
 
-export function parseCareer(raw) {
+function decodeCareer(raw) {
   if (typeof raw !== "string" || new Blob([raw]).size > MAX_SAVE_BYTES) {
     throw new Error("O save deve ter até 4 MiB.");
   }
-  return migrateSave(JSON.parse(raw));
+  return JSON.parse(raw);
+}
+
+export function parseCareer(raw) {
+  return migrateSave(decodeCareer(raw));
 }
 
 export function readCareer(storage) {
@@ -17,7 +21,11 @@ export function readCareer(storage) {
   for (const [raw, recovered] of [[primary, false], [backup, true]]) {
     if (raw === null) continue;
     try {
-      return { career: parseCareer(raw), recovered, invalid: false };
+      const candidate = decodeCareer(raw);
+      const version = candidate?.schemaVersion;
+      const year = candidate?.season;
+      const career = migrateSave(candidate);
+      return { career, recovered, invalid: false, migrated: version !== career.schemaVersion || year !== career.season };
     } catch {
       // A outra cópia ainda pode estar íntegra.
     }
